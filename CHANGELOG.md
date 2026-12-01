@@ -5,6 +5,67 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.3.10]
+
+### Security
+
+- Every tool the CLI downloads and runs is pinned to one exact version and
+  one SHA-256 per platform (Linux x64/arm64, macOS x64/arm64, Windows x64):
+  jadx 1.5.0, the Java runtime (Temurin 17.0.21.1+2, a fixed release
+  instead of "latest") and nuclei 3.5.1 (also Linux arm/386, Windows 386).
+  The hash is checked on the downloaded file before anything is extracted.
+  On a mismatch nothing is installed, the file is deleted and the scan stops
+  with the expected and actual hashes; there is no fallback to an unchecked
+  copy. A platform without a pinned build gets a clear message to install
+  the tool itself.
+- Installs are atomic: extracted to a staging folder, then moved into place
+  with a marker naming the verified archive. A jadx or nuclei left by an
+  older CLI is reused only when the files that run match their pinned
+  hashes; otherwise it is downloaded again. A Java runtime left by an older
+  CLI (unpinned) is not reused.
+- Archive entries and links that would land outside the install folder are
+  refused, including an entry whose parent path goes through a symbolic link
+  (in the archive, listed before or after it, or already on disk), such as
+  the chain `a -> .`, `a/b -> ..`, `b/evil`.
+
+### Changed
+
+- First APK scan: jadx and the Java runtime are downloaded in parallel, with
+  their size, progress and a "SHA-256 verified" line, instead of a silent
+  wait behind "Decompiling APK...". `web-scan` shows the same for nuclei.
+- The Java runtime now comes from the Temurin GitHub release
+  (github.com); api.adoptium.net is no longer contacted.
+
+### Fixed
+
+- Flutter and React Native apps: the scan now says which part of the app it
+  did not analyse. On an APK, the Dart code (`lib/<abi>/libapp.so`) and a
+  React Native bundle (`assets/index.android.bundle`, Hermes bytecode or
+  plain JavaScript) are not decompiled; on an IPA, the Dart code
+  (`Frameworks/App.framework/App`) is read for strings only and a
+  `.jsbundle` is not read. Each part gets one line in the terminal
+  COVERAGE NOTICE, in JSON (`summary.uncovered_surfaces`,
+  `summary.structural_coverage.compiled_bundles`) and in SARIF
+  (`invocations[0].toolExecutionNotifications`, `run.properties`), and
+  structural coverage reads `partial` instead of `complete`.
+- `libapp.so` was listed as a "[Third-party/bundled library]". It is the
+  app's own Dart code compiled ahead of time, recognised by the Dart snapshot
+  symbols it exports (not by its name). It is no longer checked for NX,
+  RELRO or a stack canary: it is written by the Dart compiler, imports no
+  symbol, has no relocation and holds no C code, so these C/C++ toolchain
+  checks do not apply and the developer cannot change them. PIE and RPATH
+  are still checked; every other native library keeps all five checks.
+- `libappmodules.so` (React Native, new architecture) is now counted as the
+  app's own native code; it was matched as third-party by its name prefix.
+- On an IPA, `App.framework` next to `Flutter.framework` is the app's own
+  code, no longer tagged "[Unconfirmed Origin]".
+- A finding that rests only on the strings of compiled Dart code or a
+  React Native bundle is lowered to LOW, named "[Strings only] ...", and
+  marked for review (`review`, `original_severity`, `severity_reason` in
+  JSON and SARIF). An execution claim, a hard-coded secret value, a
+  TLS / certificate validation bypass and the binary header checks (Mach-O
+  PIE, canary, ARC, code signature; ELF build flags) are never lowered.
+
 ## [1.3.9]
 
 ### Changed

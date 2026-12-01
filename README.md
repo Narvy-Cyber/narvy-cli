@@ -16,7 +16,8 @@ pipx install narvy-cli      # or: pip install narvy-cli
 ```
 
 Python 3.10 or later. Android scans need Java 11 or later; if none is found,
-a JRE and jadx are downloaded into `~/.narvy/tools` on the first APK scan.
+a JRE and jadx are downloaded into `~/.narvy/tools` on the first APK scan
+(pinned versions, SHA-256 checked before anything is installed).
 No account is needed. Per-OS notes are in [Install details](#install-details).
 
 ## Quick start
@@ -139,7 +140,8 @@ Three other commands work on targets you own, without an app file:
 | An ecosystem name (e.g. `npm`), to download its OSV database | `scan`, when the database for that ecosystem is missing or older than 24 h; `db update` | osv-vulnerabilities.storage.googleapis.com |
 | Package names, ecosystems and versions, never code or paths | only with `scan --osv-api` | Narvy's EU-hosted OSV mirror (`OSV_API_URL` to change) |
 | iOS library names | only with `NARVY_GITHUB_ADVISORIES=1` (never with `--offline`) | api.github.com |
-| JRE and jadx downloads | first APK scan, only if Java 11+ or jadx is missing | api.adoptium.net, github.com |
+| JRE and jadx downloads (pinned versions, SHA-256 checked before install) | first APK scan, only if Java 11+ or jadx is missing | github.com |
+| nuclei download (pinned version, SHA-256 checked before install) | first `web-scan`, only if nuclei is missing | github.com |
 | One anonymous usage event per command (fields listed in [Telemetry](#telemetry)) | only after `narvy telemetry on` or with `NARVY_TELEMETRY=1` (off by default); never `store-check` or `telemetry` | narvy.io |
 | Your API token only, to check it (`/api/v1/whoami`) | `scan --upload`, before the scan starts; `narvy login` | narvy.io (or `NARVY_URL`) |
 | Findings, never code or binary | only with `--upload` (needs `narvy login` or `NARVY_TOKEN`) | your Narvy account |
@@ -590,6 +592,12 @@ number of checks it did not run. It never hides a finding it did compute.
 - Web-source coverage depth isn't uniform across all eight languages: Rust
   and C#/.NET have a smaller rule set than the others, and the CLI says so
   in its own output when it applies.
+- Flutter and React Native binaries: the app's Dart code (`libapp.so`,
+  `App.framework`) and its React Native bundle (Hermes bytecode or plain
+  JavaScript) are not decompiled. An APK scan does not read them; an IPA
+  scan reads the Dart framework for strings only. The scan says so in its
+  coverage notice and reports structural coverage as `partial`. Scan the
+  project source to cover JavaScript; Dart source is not analysed.
 - Only one architecture's native libraries are checked in a multi-ABI
   APK/split bundle.
 - Windows: see [Windows](#windows) for ARM64, 32-bit Python and long

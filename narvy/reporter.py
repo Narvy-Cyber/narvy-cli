@@ -39,8 +39,11 @@ _FAIRPLAY_COVERAGE_TEXT = (
 
 def generate_sarif_report(findings: List[Dict[str, Any]], rules: List[Dict[str, Any]],
                           encrypted: bool = False,
-                          encrypted_artifact_uri: str = None) -> Dict[str, Any]:
-    """Generate a SARIF v2.1.0 report."""
+                          encrypted_artifact_uri: str = None,
+                          coverage_notes: List[str] = None) -> Dict[str, Any]:
+    """Generate a SARIF v2.1.0 report. ``coverage_notes``: parts of the target
+    the scan did not analyse (Flutter Dart AOT, React Native bundles), written
+    as invocation notifications and run.properties.coverageNotes."""
     _SARIF_PRECISION = {"LOW": "low", "MEDIUM": "medium", "HIGH": "high"}
 
     # SARIF's standard per-result field; properties.severity keeps our own label.
@@ -83,6 +86,12 @@ def generate_sarif_report(findings: List[Dict[str, Any]], rules: List[Dict[str, 
                    if isinstance(finding.get('details'), dict)
                    and finding['details'].get('prng_context') else {}),
                 **sarif_secret_properties(finding),
+                **({"originalSeverity": str(finding['original_severity']).upper()}
+                   if finding.get('original_severity') else {}),
+                **({"severityReason": finding['severity_reason'],
+                    "severityReasonText": finding.get('severity_reason_text', '')}
+                   if finding.get('severity_reason') else {}),
+                **({"review": True} if finding.get('review') else {}),
             }
         })
 
@@ -165,15 +174,19 @@ def generate_sarif_report(findings: List[Dict[str, Any]], rules: List[Dict[str, 
         },
         "results": results
     }
+    notifications = []
     if encrypted:
+        notifications.append({"level": "note", "message": {"text": _FAIRPLAY_COVERAGE_TEXT}})
+    for note in coverage_notes or []:
+        notifications.append({"level": "note", "message": {"text": "Partial coverage: " + note}})
+    if notifications:
         run["invocations"] = [{
             # The invocation object's only required property (SARIF 2.1.0).
             "executionSuccessful": True,
-            "toolExecutionNotifications": [{
-                "level": "note",
-                "message": {"text": _FAIRPLAY_COVERAGE_TEXT},
-            }],
+            "toolExecutionNotifications": notifications,
         }]
+    if coverage_notes:
+        run["properties"] = {"coverageNotes": list(coverage_notes)}
 
     report = {
         "$schema": "https://schemastore.azurewebsites.net/schemas/json/sarif-2.1.0-rtm.5.json",

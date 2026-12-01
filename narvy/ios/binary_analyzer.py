@@ -852,8 +852,8 @@ def _detect_cross_platform_framework(all_names: List[str], notes: List[str]) -> 
     elif any("flutter.framework" in n or "app.framework" in n and "flutter" in n
              for n in lower_names):
         notes.append("Flutter runtime detected (Flutter.framework) - informational, not "
-                      "itself a vulnerability. Dart AOT code is opaque to Mach-O-level "
-                      "static analysis.")
+                      "itself a vulnerability. The app's Dart code (App.framework) is read "
+                      "for strings and symbols only, not decompiled.")
     elif any("cordova" in n or ("www" in n and n.endswith("/index.html")) for n in lower_names):
         notes.append("Cordova/PhoneGap hybrid runtime detected - informational, not itself "
                       "a vulnerability. HTML/JS bundle content is out of scope for "
@@ -1123,6 +1123,12 @@ def analyze_ipa(ipa_path: str, override_config: Optional[ScopeConfig] = None) ->
                         override_vendor_fw += 1
                         tier, tier_reason = TIER_THIRD_PARTY, (
                             "forced third-party by .narvy-scope.yml 'vendor' override")
+                    elif kind == "framework" and fw_stripped == "App" and "Flutter.framework" in fw_entries:
+                        # Flutter's layout: App.framework holds the app's own Dart
+                        # code compiled ahead of time (Flutter.framework is the
+                        # engine). Its bundle id is Flutter's, not the app's.
+                        tier, tier_reason = TIER_FIRST_PARTY, (
+                            "the app's own Dart code compiled ahead of time (Flutter)")
                     else:
                         tier, tier_reason = classify_ios_framework(fw_stripped, fw_bundle_id, app_bundle_id)
 

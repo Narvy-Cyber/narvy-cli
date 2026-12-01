@@ -3,14 +3,12 @@ import os
 import platform
 import re
 import shutil
-import stat
-import tarfile
 import zipfile
 import logging
 
-import requests
+import requests  # noqa: F401 - tests patch decompiler.requests.get
 
-from narvy.useragent import with_ua
+from narvy import tool_downloads
 
 from .apk_memory_preflight import (
     MIN_HEAP_MB,
@@ -36,8 +34,27 @@ _IS_MAC = platform.system() == "Darwin"
 # jadx ships a Unix shell script and a Windows .bat; the .bat avoids WinError 193.
 JADX_BIN = os.path.join(JADX_HOME, "bin", "jadx.bat" if _IS_WINDOWS else "jadx")
 
+# One archive for every platform (a Java app). jadx publishes no checksum file
+# for 1.5.0: the hash is the one of the release asset (see tool_downloads).
+JADX_ARTIFACT = tool_downloads.Artifact(
+    tool=f"jadx {JADX_VERSION}",
+    url=JADX_URL,
+    sha256="c5a713fa4800cbb9e6df85ced1bef95ba329040c95cb87d54465f108483e4ef9",
+    size=104967983,
+    kind="zip",
+    install_check={
+        f"lib/jadx-{JADX_VERSION}-all.jar": "c1290292e17ff6dcaa030d38b9173794c3eda4b844eaa90d17e82f9a8ab4429f",
+        "bin/jadx": "3a615ef8b55b4d577783230402016394a0fed7b99bf003ed813a2806c39a406c",
+        "bin/jadx.bat": "91fd0bfd3e1cb2fb38d5339154cbe7816814a01ea7f4290633829afb595495d4",
+    },
+)
+
 # jadx 1.5.0 needs Java 11+; a JRE is fetched when the system has none.
 _JRE_MAJOR = "17"
+# Pinned Temurin release (no more "latest": a floating build cannot be pinned
+# to a checksum). Hashes match Adoptium's published <file>.sha256.txt.
+JRE_RELEASE = "jdk-17.0.21.1+2"
+_JRE_FILE_VERSION = "17.0.21.1_2"
 _JRE_ADOPTIUM_OS = "windows" if _IS_WINDOWS else ("mac" if _IS_MAC else "linux")
 # Apple Silicon and ARM Linux get the native aarch64 build (an x64 JRE needs
 # Rosetta on a Mac and does not run at all on ARM Linux). Windows stays x64:
@@ -47,11 +64,39 @@ _JRE_ADOPTIUM_ARCH = (
     if not _IS_WINDOWS and platform.machine().lower() in ("arm64", "aarch64")
     else "x64"
 )
-JRE_URL = (
-    f"https://api.adoptium.net/v3/binary/latest/{_JRE_MAJOR}/ga/"
-    f"{_JRE_ADOPTIUM_OS}/{_JRE_ADOPTIUM_ARCH}/jre/hotspot/normal/eclipse"
-)
-JRE_HOME = os.path.join(TOOLS_DIR, f"jre-{_JRE_MAJOR}")
+# (os, arch) -> (sha256, size in bytes)
+JRE_PINS = {
+    ("linux", "x64"): ("5a092a0bc21de4c3d855480edd7945be9cfe157b38cdb84dac280511893bb009", 46737725),
+    ("linux", "aarch64"): ("ed968eb2cde06ba38c3d957956cab7faced9181aaeebed4904f89e2e6efa8d11", 46121315),
+    ("mac", "x64"): ("5b92ba9954ca63470e896cb50acd17c94dc95d03208803617d04dc53ea2c845b", 37728126),
+    ("mac", "aarch64"): ("398046289ca1acef2d3800d74c55a31f08b2fee32a17ee7c1c4e4ad7489f8311", 42828495),
+    ("windows", "x64"): ("739d8f2fd286dc2736d55cc8c9260980baefd275ad48cda242335bb0f08e0795", 43874958),
+}
+
+
+def jre_artifact(os_name=None, arch=None):
+    """The pinned Temurin JRE archive for this platform; NoPinnedArtifact if none."""
+    os_name = os_name or _JRE_ADOPTIUM_OS
+    arch = arch or _JRE_ADOPTIUM_ARCH
+    machine = platform.machine().lower()
+    if os_name == "linux" and machine not in ("x86_64", "amd64", "arm64", "aarch64"):
+        arch = machine or "unknown"
+    pin = JRE_PINS.get((os_name, arch))
+    if pin is None:
+        raise tool_downloads.NoPinnedArtifact(
+            f"no checksum-pinned Java runtime for {os_name}/{arch}. "
+            "Install a JRE 11+ yourself (https://adoptium.net) and put it on PATH.")
+    ext = "zip" if os_name == "windows" else "tar.gz"
+    fname = f"OpenJDK17U-jre_{arch}_{os_name}_hotspot_{_JRE_FILE_VERSION}.{ext}"
+    url = (f"https://github.com/adoptium/temurin17-binaries/releases/download/"
+           f"{JRE_RELEASE.replace('+', '%2B')}/{fname}")
+    return tool_downloads.Artifact(tool=f"Java runtime (Temurin {JRE_RELEASE[4:]})",
+                                   url=url, sha256=pin[0], size=pin[1], kind=ext)
+
+
+JRE_URL = "github.com/adoptium/temurin17-binaries"
+# Versioned: a JRE fetched by an older CLI ("latest", unpinned) is not reused.
+JRE_HOME = os.path.join(TOOLS_DIR, f"jre-{_JRE_FILE_VERSION}")
 
 
 # Set by `narvy scan --offline`: a missing tool is never downloaded.
@@ -72,32 +117,27 @@ def _offline_refuse(tool: str, url: str) -> None:
             f"then scan with --offline again.")
 
 
-def _download_jadx():
+def _download_jadx(notify=None):
     _offline_refuse(f"jadx {JADX_VERSION}", JADX_URL)
-    os.makedirs(TOOLS_DIR, exist_ok=True)
-    zip_path = os.path.join(TOOLS_DIR, f"jadx-{JADX_VERSION}.zip")
-    logger.info(f"jadx not found on PATH - downloading {JADX_URL}")
-    resp = requests.get(JADX_URL, stream=True, timeout=120, headers=with_ua())
-    resp.raise_for_status()
-    with open(zip_path, "wb") as f:
-        for chunk in resp.iter_content(chunk_size=1 << 20):
-            f.write(chunk)
-    with zipfile.ZipFile(zip_path) as z:
-        z.extractall(JADX_HOME)
-    os.remove(zip_path)
-    if not _IS_WINDOWS:
-        st = os.stat(JADX_BIN)
-        os.chmod(JADX_BIN, st.st_mode | stat.S_IEXEC | stat.S_IXGRP | stat.S_IXOTH)
-    logger.info(f"jadx {JADX_VERSION} installed to {JADX_HOME}")
+
+    def _post(staging):
+        launcher = os.path.join(staging, "bin", "jadx.bat" if _IS_WINDOWS else "jadx")
+        if not os.path.isfile(launcher):
+            raise RuntimeError(f"jadx archive has no {launcher!r} - unexpected layout")
+        if not _IS_WINDOWS:
+            tool_downloads.make_executable(launcher)
+
+    tool_downloads.install(JADX_ARTIFACT, JADX_HOME, timeout=120, notify=notify,
+                           post_extract=_post)
 
 
-def resolve_jadx_binary():
+def resolve_jadx_binary(notify=None):
     on_path = shutil.which("jadx")
     if on_path:
         return on_path
-    if os.path.exists(JADX_BIN):
+    if os.path.exists(JADX_BIN) and tool_downloads.is_installed(JADX_HOME, JADX_ARTIFACT):
         return JADX_BIN
-    _download_jadx()
+    _download_jadx(notify)
     return JADX_BIN
 
 
@@ -116,69 +156,76 @@ def _java_major_version(java_bin):
     return major
 
 
-def _jre_bin_dir():
+def _jre_bin_dir(home=None):
     """The bin/ dir inside the downloaded JRE, once extracted."""
+    home = home or JRE_HOME
     # Discovered, not hardcoded: the Adoptium top-level dir carries the patch version.
-    if not os.path.isdir(JRE_HOME):
+    if not os.path.isdir(home):
         return None
-    for entry in sorted(os.listdir(JRE_HOME)):
+    for entry in sorted(os.listdir(home)):
         # Linux/Windows: <jdk-17...-jre>/bin. macOS: <jdk-17...-jre>/Contents/Home/bin.
         for sub in (("bin",), ("Contents", "Home", "bin")):
-            candidate = os.path.join(JRE_HOME, entry, *sub)
+            candidate = os.path.join(home, entry, *sub)
             if os.path.isdir(candidate):
                 return candidate
     return None
 
 
-def _download_jre():
-    _offline_refuse(f"Java 11+ (no usable system Java; JRE {_JRE_MAJOR})", "api.adoptium.net")
-    os.makedirs(TOOLS_DIR, exist_ok=True)
-    is_zip = _IS_WINDOWS
-    archive_path = os.path.join(TOOLS_DIR, f"jre-{_JRE_MAJOR}.{'zip' if is_zip else 'tar.gz'}")
-    logger.info(f"No usable Java 11+ found - downloading a JRE ourselves from {JRE_URL}")
-    resp = requests.get(JRE_URL, stream=True, timeout=180, allow_redirects=True,
-                        headers=with_ua())
-    resp.raise_for_status()
-    with open(archive_path, "wb") as f:
-        for chunk in resp.iter_content(chunk_size=1 << 20):
-            f.write(chunk)
-    if os.path.exists(JRE_HOME):
-        shutil.rmtree(JRE_HOME)
-    os.makedirs(JRE_HOME, exist_ok=True)
-    if is_zip:
-        with zipfile.ZipFile(archive_path) as z:
-            z.extractall(JRE_HOME)
-    else:
-        with tarfile.open(archive_path) as t:
-            t.extractall(JRE_HOME)
-    os.remove(archive_path)
-    bin_dir = _jre_bin_dir()
-    if not bin_dir:
-        raise RuntimeError(f"JRE archive extracted to {JRE_HOME} but no bin/ dir found inside - bad archive or unexpected layout")
-    if not _IS_WINDOWS:
-        java_bin = os.path.join(bin_dir, "java")
-        st = os.stat(java_bin)
-        os.chmod(java_bin, st.st_mode | stat.S_IEXEC | stat.S_IXGRP | stat.S_IXOTH)
-    logger.info(f"JRE {_JRE_MAJOR} installed to {bin_dir}")
-    return bin_dir
+def _download_jre(notify=None):
+    _offline_refuse(f"Java 11+ (no usable system Java; JRE {_JRE_MAJOR})", JRE_URL)
+    art = jre_artifact()
+    holder = {}
+
+    def _post(staging):
+        bin_dir = _jre_bin_dir(staging)
+        if not bin_dir:
+            raise RuntimeError("JRE archive has no bin/ dir inside - unexpected layout")
+        if not _IS_WINDOWS:
+            tool_downloads.make_executable(os.path.join(bin_dir, "java"))
+        holder["rel"] = os.path.relpath(bin_dir, staging)
+
+    tool_downloads.install(art, JRE_HOME, timeout=180, notify=notify, post_extract=_post)
+    return os.path.join(JRE_HOME, holder["rel"]) if "rel" in holder else _jre_bin_dir()
 
 
-def resolve_java_home():
-    """Return a bin/ dir for jadx (None if system java is 11+); downloads a JRE if needed."""
+def system_java_ok():
     system_java = shutil.which("java")
-    if system_java and (_java_major_version(system_java) or 0) >= 11:
+    return bool(system_java and (_java_major_version(system_java) or 0) >= 11)
+
+
+def resolve_java_home(notify=None):
+    """Return a bin/ dir for jadx (None if system java is 11+); downloads a JRE if needed."""
+    if system_java_ok():
         return None
 
     bin_dir = _jre_bin_dir()
-    if bin_dir:
+    if bin_dir and tool_downloads.marker_ok(JRE_HOME, jre_artifact()):
         java = os.path.join(bin_dir, "java.exe" if _IS_WINDOWS else "java")
-        # A JRE left by an older narvy can be the wrong architecture (x64 on
-        # Apple Silicon without Rosetta): it must actually run, or it is replaced.
+        # It must actually run here (a wrong-architecture JRE is replaced).
         if (_java_major_version(java) or 0) >= 11:
             return bin_dir
         logger.warning(f"The cached JRE in {JRE_HOME} does not run here - downloading a fresh one")
 
-    return _download_jre()
+    return _download_jre(notify)
+
+
+def resolve_tools(notify=None):
+    """(jadx_bin, jre_bin_dir_or_None). Missing tools are downloaded in parallel.
+
+    Each result is either a value or the exception that resolving it raised,
+    so the caller reports jadx and Java failures separately, as before.
+    """
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=2, thread_name_prefix="narvy-tools") as pool:
+        fj = pool.submit(resolve_jadx_binary, notify)
+        fr = pool.submit(resolve_java_home, notify)
+        out = []
+        for f in (fj, fr):
+            try:
+                out.append(f.result())
+            except BaseException as e:  # noqa: BLE001 - handed back to the caller
+                out.append(e)
+    return out[0], out[1]
 
 
 def _jadx_cmd(jadx_bin, extra_args):
@@ -434,24 +481,25 @@ def decompile_apk(apk_path: str, output_dir: str, max_mem: str = None, force: bo
         xmx = plan.xmx_mb
         _say("warning", plan.warning)
 
-    try:
-        jadx_bin = resolve_jadx_binary()
-    except ToolMissingOffline as e:
-        LAST_FAILURE_KIND = "tool_missing_offline"
-        return False, str(e)
-    except Exception as e:
-        return False, f"Could not obtain jadx: {e}. Run `narvy doctor` to check your setup."
+    def _dl_note(text):
+        _say("note", text)
 
-    try:
-        jre_bin_dir = resolve_java_home()
-    except ToolMissingOffline as e:
-        LAST_FAILURE_KIND = "tool_missing_offline"
-        return False, str(e)
-    except Exception as e:
+    jadx_bin, jre_bin_dir = resolve_tools(_dl_note)
+    for res in (jadx_bin, jre_bin_dir):
+        if isinstance(res, ToolMissingOffline):
+            LAST_FAILURE_KIND = "tool_missing_offline"
+            return False, str(res)
+    if isinstance(jadx_bin, BaseException):
+        if not isinstance(jadx_bin, Exception):
+            raise jadx_bin
+        return False, f"Could not obtain jadx: {str(jadx_bin).rstrip('.')}. Run `narvy doctor` to check your setup."
+    if isinstance(jre_bin_dir, BaseException):
+        if not isinstance(jre_bin_dir, Exception):
+            raise jre_bin_dir
         return False, (
-            f"No usable Java found, and auto-downloading one failed: {e}. "
-            "Check your internet connection can reach api.adoptium.net and "
-            "github.com, or install a JRE 11+ yourself (https://adoptium.net) "
+            f"No usable Java found, and auto-downloading one failed: {str(jre_bin_dir).rstrip('.')}. "
+            "Check your internet connection can reach github.com, "
+            "or install a JRE 11+ yourself (https://adoptium.net) "
             "and put it on PATH. Run `narvy doctor` to check your setup."
         )
 

@@ -36,12 +36,13 @@ def _check_java():
         jre_bin_dir = decompiler.resolve_java_home()
     except Exception as e:
         return False, f"No usable Java found and auto-download failed: {e}", (
-            "Check your internet connection can reach api.adoptium.net and "
-            "github.com. If it's not a network issue, install a JRE 11+ "
+            "Check your internet connection can reach github.com (the Java "
+            "runtime and jadx are downloaded from their GitHub releases, "
+            "checksum-verified). If it's not a network issue, install a JRE 11+ "
             "yourself: https://adoptium.net"
         )
     if jre_bin_dir:
-        return True, f"Using our own auto-downloaded JRE 17 ({jre_bin_dir}) - your system Java was missing or too old, no action needed", None
+        return True, f"Using our own auto-downloaded, checksum-verified JRE 17 ({jre_bin_dir}) - your system Java was missing or too old, no action needed", None
     java = shutil.which("java")
     version_line, _ = _java_version(java) if java else ("system java", None)
     return True, version_line, None
@@ -118,7 +119,7 @@ def _check_memory():
 
 def _check_network():
     import socket
-    for host in ("github.com", "api.adoptium.net"):
+    for host in ("github.com",):
         try:
             socket.create_connection((host, 443), timeout=5)
         except Exception as e:
@@ -126,7 +127,7 @@ def _check_network():
                 "Check your internet connection / firewall / proxy settings. "
                 f"{host} is needed for jadx/JRE auto-download."
             )
-    return True, "github.com + api.adoptium.net reachable (jadx + JRE auto-download)", None
+    return True, "github.com reachable (jadx + JRE auto-download, checksum-verified)", None
 
 
 def _check_semgrep():

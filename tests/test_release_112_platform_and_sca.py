@@ -372,5 +372,5 @@ def test_cached_jre_that_does_not_run_is_replaced(tmp_path, monkeypatch):
     monkeypatch.setattr(decompiler, "JRE_HOME", str(home))
     monkeypatch.setattr(decompiler.shutil, "which", lambda name: None)
     monkeypatch.setattr(decompiler, "_java_major_version", lambda j: None)
-    monkeypatch.setattr(decompiler, "_download_jre", lambda: "fresh")
+    monkeypatch.setattr(decompiler, "_download_jre", lambda *a, **k: "fresh")
     assert decompiler.resolve_java_home() == "fresh"

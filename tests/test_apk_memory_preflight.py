@@ -413,8 +413,8 @@ def _run_decompile(monkeypatch, outcomes, max_mem=None, force=False, avail=1126,
                 f.write("class A {}")
         return _Proc(rc, out, "")
     monkeypatch.setattr(decompiler.subprocess, "run", fake_run)
-    monkeypatch.setattr(decompiler, "resolve_jadx_binary", lambda: "/fake/jadx")
-    monkeypatch.setattr(decompiler, "resolve_java_home", lambda: None)
+    monkeypatch.setattr(decompiler, "resolve_jadx_binary", lambda *a, **k: "/fake/jadx")
+    monkeypatch.setattr(decompiler, "resolve_java_home", lambda *a, **k: None)
     monkeypatch.setattr("narvy.apk_memory_preflight.available_ram_mb", lambda: avail)
     monkeypatch.setattr(decompiler, "available_ram_mb", lambda: avail)
     with tempfile.TemporaryDirectory() as d:

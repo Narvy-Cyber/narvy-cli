@@ -34,7 +34,9 @@ _VENDOR_SO_EXACT = {
 }
 _VENDOR_SO_PREFIXES = (
     "libandroidx.",
-    "libflutter", "libapp",
+    # libflutter.so is the Flutter engine. libapp.so is NOT listed: it is the
+    # app's own Dart code compiled ahead of time (see _is_dart_aot_snapshot).
+    "libflutter",
     "libhermes", "libjsc", "libreactnative", "libfb", "libyoga",
     "libil2cpp", "libmono", "libunity",
     "libcrashlytics", "libbugsnag", "libsentry",
@@ -50,6 +52,21 @@ _VENDOR_JNI_PACKAGE_PREFIXES = (
     "io.sentry.", "com.bugsnag.", "com.crashlytics.", "com.datadog.",
     "org.sqlite.", "net.sqlcipher.", "org.conscrypt.",
 )
+
+
+# Exported by every Dart AOT snapshot (Flutter libapp.so): the VM and isolate
+# snapshot data / instructions. Keyed on the format, never on an app name.
+_DART_SNAPSHOT_SYMBOLS = (
+    "_kDartVmSnapshotData", "_kDartVmSnapshotInstructions",
+    "_kDartIsolateSnapshotData", "_kDartIsolateSnapshotInstructions",
+)
+
+
+def _is_dart_aot_snapshot(symbol_names) -> bool:
+    """A Flutter Dart AOT snapshot: the app's own Dart code, written as an ELF
+    by the Dart compiler (no C code, no imported symbol, no relocation)."""
+    names = set(symbol_names or ())
+    return sum(1 for s in _DART_SNAPSHOT_SYMBOLS if s in names) >= 2
 
 
 def _jni_java_packages(symbol_names) -> List[str]:
@@ -90,6 +107,8 @@ class _SoFacts:
     runpath: Optional[str]
     # None means no analysis available for this architecture, not "no".
     instrumentable: Optional[bool] = None
+    # The app's Dart code compiled ahead of time (Flutter libapp.so).
+    dart_aot: bool = False
 
 
 def _is_vendor_lib(basename: str, symbol_names=()) -> bool:
@@ -182,11 +201,12 @@ def _analyze_so(local_path: str, basename: str, zip_member: str) -> Optional[_So
         is_dyn = binary.header.file_type == lief.ELF.Header.FILE_TYPE.DYN
         relro = _compute_relro(binary)
         has_canary = bool(binary.has_symbol("__stack_chk_fail"))
+        symbol_names = [s.name for s in binary.dynamic_symbols]
+        dart_aot = _is_dart_aot_snapshot(symbol_names)
         # Only pay for the .text decode when it can still change the finding.
         instrumentable: Optional[bool] = None
-        if not has_canary:
+        if not has_canary and not dart_aot:
             instrumentable = has_instrumentable_stack_code(binary)
-        symbol_names = [s.name for s in binary.dynamic_symbols]
         rpath = None
         runpath = None
         if binary.has(lief.ELF.DynamicEntry.TAG.RPATH):
@@ -200,7 +220,7 @@ def _analyze_so(local_path: str, basename: str, zip_member: str) -> Optional[_So
     return _SoFacts(
         basename=basename,
         zip_member=zip_member,
-        is_vendor=_is_vendor_lib(basename, symbol_names),
+        is_vendor=False if dart_aot else _is_vendor_lib(basename, symbol_names),
         has_nx=has_nx,
         is_dyn=is_dyn,
         relro=relro,
@@ -208,6 +228,7 @@ def _analyze_so(local_path: str, basename: str, zip_member: str) -> Optional[_So
         rpath=rpath,
         runpath=runpath,
         instrumentable=instrumentable,
+        dart_aot=dart_aot,
     )
 
 
@@ -230,6 +251,7 @@ def _mk_finding(facts: _SoFacts, rule_id: str, name: str, severity: str, cwe: st
         "native_lib": {
             "basename": facts.basename,
             "own_code": not facts.is_vendor,
+            **({"dart_aot": True} if facts.dart_aot else {}),
         },
     }
     # Console display only; SARIF output keeps using `line`.
@@ -263,11 +285,14 @@ def _facts_to_findings(facts: _SoFacts) -> List[Dict[str, Any]]:
         "upstream vendor); shown for completeness, not at the same urgency as a gap in "
         "the app's own native code."
         if facts.is_vendor else
+        "This is the app's own Dart code, compiled ahead of time by Flutter (a Dart "
+        "snapshot, not C/C++ built with the NDK)."
+        if facts.dart_aot else
         "This is one of the app's own native libraries (not a recognized bundled/"
         "third-party SDK)."
     )
 
-    if not facts.has_nx:
+    if not facts.has_nx and not facts.dart_aot:
         out.append(_mk_finding(
             facts, "AND-BIN-001", tag + "Native Library Missing NX (Executable Stack)",
             severity="MEDIUM", cwe="CWE-119",
@@ -303,7 +328,13 @@ def _facts_to_findings(facts: _SoFacts) -> List[Dict[str, Any]]:
             location_symbol="ELF header (e_type != ET_DYN)",
         ))
 
-    if facts.relro != "full":
+    # A Dart AOT snapshot is written by the Dart compiler, not linked by the
+    # app developer: it imports no symbol and has no relocation (no GOT for
+    # RELRO to protect), holds no C code (no stack canary to emit) and its
+    # PT_GNU_STACK is set by that compiler. NX, RELRO and canary are C/C++
+    # toolchain properties the developer cannot change: not checked on it.
+    # PIE and RPATH still apply. Every other .so keeps all five checks.
+    if facts.relro != "full" and not facts.dart_aot:
         is_none = facts.relro == "none"
         label = "No RELRO" if is_none else "Partial RELRO (GOT Not Fully Read-Only)"
         detail = (
@@ -329,7 +360,7 @@ def _facts_to_findings(facts: _SoFacts) -> List[Dict[str, Any]]:
         ))
 
     # Absent `__stack_chk_fail` only proves the protector was off if there was code to instrument.
-    if not facts.has_canary and facts.instrumentable is not False:
+    if not facts.has_canary and facts.instrumentable is not False and not facts.dart_aot:
         out.append(_mk_finding(
             facts, "AND-BIN-004", tag + "Native Library Missing Stack Canary",
             severity="MEDIUM", cwe="CWE-121",
@@ -440,6 +471,7 @@ def scan(apk_path: str) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], Dic
         "libs_analyzed": 0,
         "own_libs_analyzed": 0,
         "vendor_libs_analyzed": 0,
+        "dart_aot_libs": [],
         "parse_failures": 0,
         "findings": 0,
     }
@@ -490,6 +522,8 @@ def scan(apk_path: str) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], Dic
                         stats["vendor_libs_analyzed"] += 1
                     else:
                         stats["own_libs_analyzed"] += 1
+                    if facts.dart_aot:
+                        stats["dart_aot_libs"].append(member)
                     lib_findings = _facts_to_findings(facts)
                     for f in lib_findings:
                         used_rule_ids.add(f["rule_id"])

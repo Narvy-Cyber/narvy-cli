@@ -475,8 +475,8 @@ def test_decompile_apk_passes_extra_inputs_to_jadx(monkeypatch, tmp_path):
     feat = tmp_path / "feature_alpha.apk"
     feat.write_bytes(_apk_bytes(dex=1))
 
-    monkeypatch.setattr(decompiler, "resolve_jadx_binary", lambda: "/fake/jadx")
-    monkeypatch.setattr(decompiler, "resolve_java_home", lambda: None)
+    monkeypatch.setattr(decompiler, "resolve_jadx_binary", lambda *a, **k: "/fake/jadx")
+    monkeypatch.setattr(decompiler, "resolve_java_home", lambda *a, **k: None)
     monkeypatch.setattr(decompiler, "check_memory_preflight",
                         lambda *a, **k: type("V", (), {"should_block": False, "message": ""})())
 
@@ -504,8 +504,8 @@ def test_decompile_apk_without_extra_inputs_is_byte_for_byte_unchanged(monkeypat
     apk = tmp_path / "base.apk"
     apk.write_bytes(_apk_bytes(dex=1))
 
-    monkeypatch.setattr(decompiler, "resolve_jadx_binary", lambda: "/fake/jadx")
-    monkeypatch.setattr(decompiler, "resolve_java_home", lambda: None)
+    monkeypatch.setattr(decompiler, "resolve_jadx_binary", lambda *a, **k: "/fake/jadx")
+    monkeypatch.setattr(decompiler, "resolve_java_home", lambda *a, **k: None)
     monkeypatch.setattr(decompiler, "check_memory_preflight",
                         lambda *a, **k: type("V", (), {"should_block": False, "message": ""})())
     captured = {}

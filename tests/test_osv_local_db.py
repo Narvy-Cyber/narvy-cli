@@ -561,7 +561,7 @@ def _no_tools(monkeypatch, tmp_path, missing):
         monkeypatch.setattr(decompiler.shutil, "which", lambda name: None)
         monkeypatch.setattr(decompiler, "JADX_BIN", str(tmp_path / "no-jadx"))
     else:
-        monkeypatch.setattr(decompiler, "resolve_jadx_binary", lambda: "/bin/true")
+        monkeypatch.setattr(decompiler, "resolve_jadx_binary", lambda *a, **k: "/bin/true")
         monkeypatch.setattr(decompiler.shutil, "which", lambda name: None)
         monkeypatch.setattr(decompiler, "JRE_HOME", str(tmp_path / "no-jre"))
     calls = []

@@ -56,8 +56,8 @@ class NucleiScanner:
         "-cmdi", "-ssti", "-injection",
     )
 
-    def __init__(self, nuclei_bin: Optional[str] = None):
-        self.nuclei_bin = nuclei_bin or resolve_nuclei_binary()
+    def __init__(self, nuclei_bin: Optional[str] = None, notify=None):
+        self.nuclei_bin = nuclei_bin or resolve_nuclei_binary(notify)
 
     @classmethod
     def _is_active_template(cls, template_path: str) -> bool:

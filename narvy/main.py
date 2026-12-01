@@ -51,6 +51,7 @@ from . import platform_support
 from .pathnorm import canonical_path
 from . import crypto_taint_lite
 from . import native_hardening
+from . import compiled_bundle
 from .doctor import run_doctor
 from .ios import binary_analyzer as ios_binary_analyzer
 from .ios import source_analyzer as ios_source_analyzer
@@ -1065,11 +1066,16 @@ def _run_local_scan(apk_path, max_mem, override_config=None, force=False,
                 rules.extend(nh_rule_defs)
                 if nh_stats["arch_analyzed"]:
                     rules_run["native"] = native_hardening.RULE_COUNT
+                    _dart_libs = nh_stats.get("dart_aot_libs") or []
+                    _dart_note = (
+                        f"; {len(_dart_libs)} of the app-owned is its Dart code compiled "
+                        f"ahead of time, checked for PIE/RPATH only" if _dart_libs else "")
                     console.print(
                         f"[dim]Native hardening: checked {nh_stats['libs_analyzed']} native "
                         f"librar{'y' if nh_stats['libs_analyzed'] == 1 else 'ies'} "
                         f"({nh_stats['own_libs_analyzed']} app-owned, "
-                        f"{nh_stats['vendor_libs_analyzed']} known third-party/bundled) on "
+                        f"{nh_stats['vendor_libs_analyzed']} known third-party/bundled"
+                        f"{_dart_note}) on "
                         f"{nh_stats['arch_analyzed']}, found {nh_stats['findings']} hardening "
                         f"gap(s).[/dim]"
                     )
@@ -1078,6 +1084,12 @@ def _run_local_scan(apk_path, max_mem, override_config=None, force=False,
             except Exception as e:
                 console.print(f"[dim]Native hardening check failed (continuing without it): {e}[/dim]")
     meta = {"sca_coverage": sca_cov, "rules_run": rules_run, "package_id": package_id}
+    # Flutter Dart AOT / React Native bundles: not decompiled, so the app's
+    # main code is not covered (structural coverage "partial", one line each).
+    _bundles = compiled_bundle.detect_android([apk_path, native_apk_path])
+    if _bundles:
+        compiled_bundle.apply_strings_only(all_findings, _bundles)
+        meta["compiled_bundles"] = _bundles
     if code_skipped is not None:
         meta["code_coverage"] = {"status": "not_run", "reason": "tool_missing_offline", "note": code_skipped}
     return all_findings, rules, meta
@@ -1469,9 +1481,14 @@ def _run_ios_binary_scan(ipa_path, override_config=None):
     except Exception as e:
         sca_cov = _sca_failed_coverage(e)
 
-    return result["findings"], result["rule_defs"], {"encrypted": bool(result.get("encrypted")), "sca_coverage": sca_cov,
-                                                     "rules_run": {"binary": len(ios_binary_analyzer.all_rule_defs())},
-                                                     "package_id": result.get("bundle_id")}
+    meta = {"encrypted": bool(result.get("encrypted")), "sca_coverage": sca_cov,
+            "rules_run": {"binary": len(ios_binary_analyzer.all_rule_defs())},
+            "package_id": result.get("bundle_id")}
+    _bundles = compiled_bundle.detect_ios(ipa_path)
+    if _bundles:
+        compiled_bundle.apply_strings_only(result["findings"], _bundles)
+        meta["compiled_bundles"] = _bundles
+    return result["findings"], result["rule_defs"], meta
 
 
 def _run_split_bundle_scan(bundle_path, max_mem, override_config=None, force=False):
@@ -1920,6 +1937,11 @@ def _scan_to_json(all_findings, rules, scan_mode, target_path, encrypted, scan_m
         })
         if f.get("original_severity"):
             out_findings[-1]["original_severity"] = f["original_severity"]
+        if f.get("severity_reason"):
+            out_findings[-1]["severity_reason"] = f["severity_reason"]
+            out_findings[-1]["severity_reason_text"] = f.get("severity_reason_text")
+        if f.get("review"):
+            out_findings[-1]["review"] = True
         if f.get("value_evidence"):
             out_findings[-1]["value_evidence"] = f["value_evidence"]
     summary = {
@@ -2389,6 +2411,7 @@ def cmd_scan(args):
     uncovered_notes = _uncovered_surface_notes(target_path, scan_mode, app_plan=app_plan)
     uncovered_notes += other_app_notes
     uncovered_notes += scan_meta.get("uncovered_extra", [])
+    uncovered_notes += compiled_bundle.coverage_notes(scan_meta.get("compiled_bundles"))
 
     premium_counts = {}
     if scan_mode == "web-source":
@@ -2410,6 +2433,7 @@ def cmd_scan(args):
     code_cov = scan_meta.get("code_coverage")
     if code_cov and structural_cov:
         structural_cov = {"status": "not_run", "note": code_cov["note"]}
+    structural_cov = compiled_bundle.structural_coverage(structural_cov, scan_meta.get("compiled_bundles"))
     if structural_cov:
         scan_meta = dict(scan_meta)
         scan_meta["structural_coverage"] = structural_cov
@@ -2421,6 +2445,7 @@ def cmd_scan(args):
                 all_findings, rules,
                 encrypted=encrypted_scan,
                 encrypted_artifact_uri=os.path.basename(target_path) if encrypted_scan else None,
+                coverage_notes=compiled_bundle.coverage_notes(scan_meta.get("compiled_bundles")),
             )
             if structural_cov:
                 try:
@@ -2651,8 +2676,11 @@ def cmd_scan(args):
             )
     else:
         console.print("\n[bold yellow]Local scan only, not linked to your account.[/bold yellow]")
-        scope = {"android": "the decompiled app", "ios-binary": "the compiled binary only"}.get(
+        scope = {"android": "the decompiled app", "android-bundle": "the decompiled app",
+                 "ios-binary": "the compiled binary only"}.get(
             scan_mode, "the source checkout")
+        if scan_meta.get("compiled_bundles") and scan_mode in ("android", "android-bundle"):
+            scope = "the decompiled Java/Kotlin part of the app (see the coverage notice)"
         console.print(_rules_sentence(scope, all_findings, scan_meta))
         if args.output not in ('sarif', 'json', 'gitlab') and all_findings:
             if getattr(args, "no_group", False):
@@ -3041,7 +3069,7 @@ def cmd_web_scan(args):
         scan_desc = "active web scan" if active else "passive web scan"
         task = progress.add_task(f"[cyan]Running {scan_desc} (can take several minutes)...", total=None)
         try:
-            scanner = NucleiScanner()
+            scanner = NucleiScanner(notify=lambda t: console.print(f"[dim]{rich_escape(t)}[/dim]"))
         except Exception as e:
             progress.stop()
             console.print(f"\n[bold red]Could not obtain nuclei: {e}[/bold red]\n")
