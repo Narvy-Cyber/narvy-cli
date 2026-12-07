@@ -1,0 +1,24 @@
+# pre-commit hooks for narvy-cli (https://pre-commit.com).
+#
+#   repos:
+#     - repo: https://github.com/Narvy-Cyber/narvy-cli
+#       rev: v1.3.13
+#       hooks:
+#         - id: narvy-scan
+#
+# narvy-scan scans the whole repository (not only the staged files) and blocks
+# when a finding is High or Critical. A full scan takes a few seconds on a small
+# repository and longer on a large one, so it runs at `git push` by default.
+# To run it on every commit instead, add `stages: [pre-commit]` to the hook.
+# To change the threshold: `args: [".", "--fail-on", "critical"]`.
+- id: narvy-scan
+  name: narvy scan (SAST, secrets, dependencies)
+  description: Static security scan of the repository with narvy-cli; fails on High or Critical findings.
+  entry: narvy scan
+  language: python
+  args: [".", "--fail-on", "high"]
+  pass_filenames: false
+  always_run: true
+  require_serial: true
+  stages: [pre-push]
+  minimum_pre_commit_version: "3.2.0"

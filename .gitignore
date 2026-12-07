@@ -1,0 +1,31 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.eggs/
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Editors and OS
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+
+# Scan output
+narvy-results.json
+narvy-results.sarif
+*-results.json
+*.sarif
+
+# Never part of this repository or its packages
+narvy/_pro_rules/
+_pro_rules/
+private/

@@ -1,0 +1,310 @@
+# Changelog
+
+All notable changes to this project are documented in this file.
+The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
+and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [1.3.13]
+
+### Breaking
+
+- JSON / SARIF: code findings report `engine: "narvy-code"` (was the name of the underlying engine).
+- JSON / SARIF: the fallback rule id of a code finding is `narvy-code-finding`.
+- JSON: `web-scan` findings carry `source: "narvy-web"`.
+- JSON: dependency coverage counters and reason codes are prefixed `vulndb_` (`vulndb_unreachable`, `vulndb_dependencies_unresolved`, `vulndb_unsupported_ecosystem`, `vulndb_stale_cache_served`, `vulndb_stale_cache`, `vulndb_dependency_cap`).
+- JSON: the remediation of a dependency finding without a fix reads "No fixed version is listed by the vulnerability database yet".
+- JSON: `host-audit` findings carry `engine: "Narvy host audit"`; `meta.auditor_version` replaces the previous version key; `scan_engine` is `Narvy host checks + hardening baseline`.
+- SARIF: a `host-audit` finding without a location points to `host-audit`.
+- The opt-in network lookup flag is now `--vulndb-api`.
+- Environment variables renamed: `NARVY_VULNDB_DIR`, `NARVY_VULNDB_EXPORT_URL`, `NARVY_VULNDB_MAX_AGE_HOURS`, `NARVY_VULNDB_API_URL`, `NARVY_VULNDB_BATCH_API_URL`, `NARVY_ENGINE_JOBS`, `NARVY_ENGINE_MAX_MEMORY_MB`, `NARVY_ENGINE_TIMEOUT`, `NARVY_ENGINE_BATCH_FILES`, `NARVY_ENGINE_BATCH_THRESHOLD`. The old names are no longer read.
+- The vulnerability database cache moves to `~/.cache/narvy/vulndb/` and the online lookup cache to `~/.narvy/vulndb_cache.db`; the first scan downloads the database again.
+- Downloaded tools move to `~/.narvy/tools/decompiler-1.5.0` and `~/.narvy/tools/web-engine-3.5.1`; the first APK scan and the first `web-scan` download them again.
+- `init-ci` templates install `narvy-cli>=1.3.13` and cache `~/.cache/narvy/vulndb` (`.narvy-vulndb/` on GitLab).
+- The vulnerability database is downloaded from `https://narvy.io/api/v1/vulndb/export/<ecosystem>` and checked against its SHA-256; a download without a checksum is refused. A server set with `NARVY_VULNDB_EXPORT_URL` must send the `X-Narvy-Vulndb-Sha256` header.
+- JSON: `web-scan` output no longer carries the web engine's raw `stderr`.
+- JSON: `host-audit` findings carry an empty `reference`.
+- The opt-in direct advisory lookup for Swift dependencies is removed: they are checked against the vulnerability database only.
+
+### Changed
+
+- `--vulndb-api` queries `https://narvy.io/api/v1/vulndb`.
+- When the decompiler, the code engine, the web engine or the host audit fails, the CLI prints a short message and writes the raw output to a log file in `~/.narvy/logs/`, whose path it prints.
+- `-v` / `--verbose` on `web-scan` and `host-audit` writes the raw engine output to `~/.narvy/logs/` instead of the terminal.
+- iOS rule `IOS-BIN-RASP-001`: the description and the advice name no product.
+- `narvy doctor` reports each component by its role.
+- `web-scan` reports an error, not a clean result, when the web engine exits with an error and writes no result.
+- `web-scan`: the technology detection finding is titled `Technology Detection`.
+- iOS source scans: a code engine crash marks the structural pass as failed instead of complete.
+- README, SETUP and CONTRIBUTING rewritten; the README demo is a scan of a published open source app.
+- `NOTICE` holds only the license notice the reused code requires.
+- Dependency findings: the severity note reads "Rated with the reviewed advisory severity instead of the highest mirror score."
+- `web-scan` no longer prints a TLS warning for its own probe requests.
+- The telemetry notice names the OS family, which is what is sent, not the OS version.
+
+## [1.3.12]
+
+### Added
+
+- Backend access-control checks for Supabase and Firebase apps: tables without Row Level Security, permissive policies and security rules, secrets behind a public build prefix, a committed `service_role` key, paid AI APIs called from client code or from unchecked server functions. Rule ids `BAAS_*`, engine `baas`.
+
+### Changed
+
+- The unmodified shadcn/ui chart component is reported as Info.
+- Flutter Firebase config files are client code: their web key is worded as a public client key.
+
+## [1.3.11]
+
+### Added
+
+- Dart / Flutter dependencies: `pubspec.lock` in the dependency check and the SBOM (`pkg:pub/...`), against the local database.
+
+### Fixed
+
+- A scan in which a part did not run never prints "No issues found"; it lists what was not covered (`summary.not_covered` in JSON).
+- `narvy db update` on an empty cache exits 4 and names the command to run; SCA notes give the exact `db update` command.
+- Flutter manifest placeholders are no longer listed as package roots.
+- Narrow terminals wrap the file path instead of cutting it.
+
+## [1.3.10]
+
+### Security
+
+- Every downloaded tool is pinned to one version and one SHA-256 per platform, checked before extraction; no fallback to an unchecked copy.
+- Installs are atomic, and archive entries or links that leave the install folder are refused.
+
+### Changed
+
+- The first APK scan downloads its tools in parallel and shows size, progress and verification.
+
+### Fixed
+
+- Flutter and React Native apps: the parts not analysed (Dart code, JavaScript bundle) are listed and structural coverage reads `partial`.
+- `libapp.so` is the app's own code; `libappmodules.so` and `App.framework` next to `Flutter.framework` too.
+- Findings that rest only on strings of compiled Dart or a JavaScript bundle are lowered to LOW and marked for review.
+
+## [1.3.9]
+
+### Changed
+
+- Usage telemetry is opt-in.
+- Finding titles use the rule's short title or the first sentence of its message; the recommendation is the advice part of the message.
+
+### Added
+
+- Rules for user input compared with a hardcoded credential (Java, Kotlin).
+- Windows ARM64 and 32-bit Python: the scan says the structural pass did not run.
+- Public CI and `CONTRIBUTING.md`.
+
+### Fixed
+
+- One finding instead of two for a `shell=True` call.
+- The lookup cache falls back to the system temporary directory on Windows.
+
+## [1.3.8]
+
+### Added
+
+- `--upload` sends the CLI version.
+
+### Fixed
+
+- Source scans: app packages named `test`, `vendor`, `build` or `dist` under a production source root are scanned; real test source sets stay excluded or lowered.
+
+### Changed
+
+- Every request the CLI makes on its own behalf uses the User-Agent `narvy-cli/<version>`.
+
+## [1.3.7]
+
+### Fixed
+
+- App inventory: Xcode projects, XcodeGen specs, demo and sample apps, build-output folders and cross-platform app folders are told apart correctly; the main app is the one scanned.
+- Config-secret pass: a symbolic link no longer drops a batch, and any engine error there makes the scan degraded, never clean.
+
+### Changed
+
+- The config-secret pass reads configuration files only (3 to 7 s instead of 19 to 69 s).
+- Secret masking follows narvy.io; `web-scan` masks the response bodies it reports.
+
+## [1.3.6]
+
+### Security
+
+- Secret values in configuration lines are masked whole; `web-scan` masks credentials found in exposed files and responses.
+
+### Added
+
+- Secret rules for `.env`, YAML, `.properties`, INI / conf and compose files.
+
+### Fixed
+
+- iOS repositories with root build tooling are scanned as iOS.
+- React Native, Capacitor and Flutter apps: the `android/` shell is scanned with the app.
+- Generated and minified JavaScript bundles no longer produce code-pattern noise; secrets there are still reported.
+
+### Changed
+
+- One scan analyses one app; other apps in the tree are named with the command to scan them.
+
+## [1.3.5]
+
+### Security
+
+- Secret values are masked everywhere in the output, with a short prefix/suffix, the length and a SHA-256 fingerprint.
+
+## [1.3.4]
+
+### Fixed
+
+- Precision fixes: public keys named `*PUBKEY`, Java zip-slip, iOS UserDefaults setting names, Python deserialization request sources.
+
+## [1.3.3]
+
+### Fixed
+
+- Dependency check: JS, Cargo and Go workspace members are read again; one dependency per package@version, with every manifest listed.
+
+### Changed
+
+- `--fail-on`: Info never fails the build; `any` means Low and above.
+- `--upload` says when an app was reactivated.
+
+## [1.3.2]
+
+### Changed
+
+- `--upload --fail-on`: findings your team dismissed in Narvy no longer fail the build.
+- Dependency findings get the same severity calibration as narvy.io (`severity_advisory`, `severity_calibration` in JSON).
+- `init-ci` templates install `narvy-cli>=1.3.2`; Bitbucket also runs on pull requests.
+
+## [1.3.1]
+
+### Added
+
+- `scan --upload --app`, git remote and branch sent with the upload, `package_id` for APK/AAB/IPA, `version_source` and relative manifest paths on dependency findings, `summary.sca_coverage`.
+- `scans`: App ID column. `NARVY_API_TOKEN` alias.
+- `init-ci` templates add `--upload` when `NARVY_TOKEN` is set.
+
+### Fixed
+
+- One finding per package version across manifests; SCA coverage `degraded` on a stale database copy.
+- `--upload` sends the repository name as app name and never a local-path remote; the token is checked before the scan.
+- `cloud-scan` (AWS): failed checks count in `checks_skipped` and make coverage `partial`.
+
+### Changed
+
+- Dependency findings use CWE-1395 (CWE-1035 secondary).
+- Code finding severities follow narvy.io: ERROR is HIGH, WARNING is MEDIUM, INFO is LOW.
+- Secret masking of 8 to 19 character values shows 2 characters at each end.
+
+## [1.3.0]
+
+### Added
+
+- `cloud-scan --upload`, `cloud-scan --provider gcp`, `cloud-scan --profile`, `scans --status cancelled`.
+- `scan --offline`, `narvy db update` and `narvy db status`.
+- `narvy sbom` (CycloneDX 1.6, optional Ed25519 signature), `narvy verify-sbom`, `narvy cbom` with a post-quantum score.
+- `scan --output gitlab` (GitLab SAST report).
+- `store-check`: four Google Play policy changes effective 2027-01-27; VpnService declaration.
+
+### Changed
+
+- Dependency check: matched locally against a downloaded vulnerability database; nothing about your dependencies is sent. The network lookup stays available as an option.
+- `cloud-scan` runs the same AWS checks and severities as the Narvy platform.
+- `store-check` summary uses real plurals; report version 0.3.0.
+
+## [1.2.1]
+
+### Fixed
+
+- `store-check`: each check has a title per status, citing the value read.
+
+### Changed
+
+- `store-check --json`: the rule text moves to `requirement`; `title` describes the result.
+
+## [1.2.0]
+
+### Added
+
+- `narvy store-check`: Google Play and App Store upload requirements for APK, AAB, split APKs and IPA, offline, in English and French.
+
+### Changed
+
+- Secret findings say "potential" and "not tested"; values are masked in every output.
+
+## [1.1.5]
+
+### Changed
+
+- The dependency check queries Narvy's EU-hosted vulnerability database; batch requests, a 20,000 dependency cap and pacing.
+
+### Fixed
+
+- A dependency check without a usable answer is INCOMPLETE, never clean; unverified dependencies are counted.
+- APK scans size the decompiler heap per app and retry once on memory errors instead of refusing.
+- Container memory limits and Windows available memory are read correctly.
+- JSON and SARIF say whether the structural pass completed.
+
+## [1.1.4]
+
+### Fixed
+
+- APK scans: the structural pass no longer misses the app's files through symlinks or a parent VCS folder.
+- Secrets detected by variable name only are graded by their value.
+
+### Changed
+
+- The end-of-scan line counts the rules executed per engine; the summary table groups hits per rule and file (`--no-group`).
+
+## [1.1.3]
+
+### Fixed
+
+- APK scans run with a smaller heap instead of refusing on low memory; macOS free memory is read correctly.
+- A failed structural pass is reported incomplete, never clean.
+
+## [1.1.2]
+
+### Added
+
+- `python -m narvy`, with a one-time PATH hint.
+
+### Fixed
+
+- The code engine is found in an off-PATH user install.
+- macOS and ARM Linux Java runtime layout; Windows paths with spaces; UTF-8 tool output on Windows.
+- SCA checks every version of a package in a lockfile; yarn berry resolutions are read correctly.
+- Taint rules run in a single worker so no result is dropped.
+
+### Changed
+
+- Community rule precision round (PHP, JavaScript, Go, Java, Python, Ruby).
+
+## [1.1.1]
+
+### Added
+
+- Flask cookie checks, unreadable path warnings, `scan --format` alias.
+
+### Fixed
+
+- Narvy's own reports are never scanned; upload and web-scan messages name the right server and reason; JSON `tool` field.
+
+## [1.1.0]
+
+First release of the community rule set; the 1.0.x previews were withdrawn.
+
+### Added
+
+- PHP, Python and Ruby rules; web repositories with an iOS app in a subdirectory; dashboard link after `--upload`; CI progress lines; telemetry.
+
+### Changed
+
+- Framework-specific rules and C#/.NET code rules run on Narvy paid plans.
+- Distinct exit codes (0 to 4).
+- The structural pass is capped at 4 workers and a memory ceiling.
+
+### Fixed
+
+- Deterministic PHP results, PHP command injection, private-key and entropy false positives, cancelled scans leaving workers behind, offline stalls, `web-scan --active` timeouts, exit codes for corrupt files and invalid targets.

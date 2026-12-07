@@ -1,0 +1,74 @@
+[build-system]
+requires = ["setuptools>=61", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "narvy-cli"
+description = "Local static security scanner for Android and iOS apps and source code, with offline Google Play and App Store upload checks."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "Apache-2.0" }
+authors = [{ name = "Narvy" }]
+# Version lives in narvy/__init__.py so `narvy --version` and
+# the wheel metadata cannot drift apart.
+dynamic = ["version"]
+classifiers = [
+    "Development Status :: 5 - Production/Stable",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: Apache Software License",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Security",
+    "Topic :: Software Development :: Quality Assurance",
+]
+dependencies = [
+    "pyaxmlparser",
+    "pyyaml",
+    "rich",
+    "requests",
+    # No Windows ARM64 build: the CLI runs without the structural pass there.
+    "semgrep==1.152.0; sys_platform != 'win32' or platform_machine == 'AMD64'",
+    "lief",
+]
+
+[project.urls]
+Homepage = "https://narvy.io"
+Source = "https://github.com/Narvy-Cyber/narvy-cli"
+Issues = "https://github.com/Narvy-Cyber/narvy-cli/issues"
+Changelog = "https://github.com/Narvy-Cyber/narvy-cli/blob/main/CHANGELOG.md"
+
+[project.optional-dependencies]
+# Linux/macOS only. Without it, iOS binary scans read the symbol table only.
+ios-full = ["icdump"]
+# About 35 MB, so cloud-scan is opt-in.
+cloud = ["boto3", "google-auth"]
+# Ed25519 signing of SBOMs (narvy sbom --sign-key, narvy verify-sbom).
+sign = ["cryptography"]
+
+[project.scripts]
+narvy = "narvy.main:cli"
+
+[tool.setuptools.dynamic]
+version = { attr = "narvy.__version__" }
+
+[tool.setuptools.packages.find]
+include = ["narvy*"]
+# _pro_rules is never distributed. It carries no __init__.py, so it is not a
+# package; the exclusion keeps that true if one is ever added by accident.
+exclude = ["tests*", "tools*", "narvy._pro_rules*"]
+
+[tool.setuptools.package-data]
+# Data dirs without __init__.py. Never widen a glob to reach _pro_rules
+# (tests/test_no_pro_rules_in_package.py checks this).
+narvy = [
+    "rules/android/*.yml",
+    "rules/ios/objc/*.yml",
+    "rules/*.yml",
+    "rules/web/*.yml",
+    "rules/web/local/*/*.yml",
+    "ci_templates/*.yml",
+]
