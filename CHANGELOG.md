@@ -4,6 +4,15 @@ All notable changes to this project are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.3.14]
+
+### Changed
+
+- APK / AAB: a library at a vulnerable version is reported as Low and stays listed, with the reason "Vulnerable version present, call not verified."
+- `--fail-on` still gates these libraries at their advisory severity: a critical library shown as Low fails `--fail-on high`.
+- JSON keeps the previous severity in `original_severity` and the reason in `severity_reason` / `severity_reason_text`. SARIF carries them in the result properties, with level `note`.
+- `--upload` and `upload-all` help, the empty `narvy scans` message, SETUP.md and the `init-ci` templates: free accounts include 3 uploads. `--upload-binary` help: needs a paid plan.
+
 ## [1.3.13]
 
 ### Breaking

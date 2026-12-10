@@ -874,8 +874,8 @@ def cmd_scans(args):
     if not scans:
         console.print(
             "[bold yellow]No scans found on your account yet.[/bold yellow] "
-            "Run `narvy scan <path>` to scan locally. Submitting results here "
-            "with `--upload` needs a paid plan (Solo and up)."
+            "Run `narvy scan <path> --upload` to send findings here."
+            + (" Free accounts include 3 uploads." if _on_free_tier() else "")
         )
         return
 
@@ -2967,6 +2967,14 @@ def _write_or_print(output_text, output_path):
         print(output_text)
 
 
+def _gate_severity(f, get_severity):
+    """A vulnerable library shown Low still gates at its advisory severity."""
+    if isinstance(f, dict) and f.get("severity_reason") == sca_android_deps.NO_CALL_TAG \
+            and f.get("original_severity"):
+        return f["original_severity"]
+    return get_severity(f)
+
+
 def _exit_on_fail_on(findings, fail_on, get_severity=lambda f: f.get("severity", "info"),
                      coverage_gaps=None):
     telemetry.note(findings=findings, get_severity=get_severity)
@@ -2981,7 +2989,7 @@ def _exit_on_fail_on(findings, fail_on, get_severity=lambda f: f.get("severity",
     breaching = []
     unrankable = {}
     for f in findings:
-        raw = get_severity(f)
+        raw = _gate_severity(f, get_severity)
         s = "" if raw is None else str(raw).strip().lower()
         level = _SEVERITY_LEVEL.get(s)
         if level is None:
@@ -3021,7 +3029,7 @@ def _exit_on_fail_on(findings, fail_on, get_severity=lambda f: f.get("severity",
         return
     counts = {}
     for f in breaching:
-        s = str(get_severity(f)).strip().lower()
+        s = str(_gate_severity(f, get_severity)).strip().lower()
         counts[s] = counts.get(s, 0) + 1
     detail = ", ".join(f"{counts[s]} {s}"
                        for s in ("critical", "high", "medium", "low", "info")
@@ -3751,8 +3759,8 @@ def cli(prog=None):
     p_scan.add_argument("-v", "--verbose", action="store_true",
                         help="List every file the scan could not read, not just the count.")
     p_scan.add_argument("--file", "-f", default=None, help="Output file for --output sarif/json/gitlab (default: narvy-results.sarif, narvy-results.json or gl-sast-report.json). Ignored for console output.")
-    p_scan.add_argument("--upload", action="store_true", help="Send the findings (never your code or binary) to your Narvy dashboard after the scan. Needs `narvy login` and a paid plan.")
-    p_scan.add_argument("--upload-binary", action="store_true", help="Upload the binary itself (.apk/.aab/.ipa) for a server-side scan instead of the results. Implies --upload.")
+    p_scan.add_argument("--upload", action="store_true", help="Send the findings (never your code or binary) to your Narvy dashboard. Needs `narvy login`. Free accounts include 3 uploads.")
+    p_scan.add_argument("--upload-binary", action="store_true", help="Upload the binary itself (.apk/.aab/.ipa) for a server-side scan instead of the results. Implies --upload. Needs a paid plan.")
     p_scan.add_argument("--app", metavar="NAME_OR_ID", help="With --upload: add the results to this existing app (name or app ID, see `narvy scans`) instead of matching it by git remote or folder name.")
     p_scan.add_argument("--confirm-upload", action="store_true",
                         help="Don't prompt when the server flags the file as suspicious (warn only, never a hard refuse). For CI.")
@@ -3837,8 +3845,8 @@ def cli(prog=None):
 
     p_upload_all = sub.add_parser(
         "upload-all", allow_abbrev=False,
-        help="Upload every .apk/.aab/.apkm/.xapk/.ipa in a directory (needs `narvy login` and a paid plan)",
-        description="Upload every .apk/.aab/.apkm/.xapk/.ipa found in a directory. Needs `narvy login` and a paid plan; local `narvy scan` is always free.",
+        help="Scan every .apk/.aab/.apkm/.xapk/.ipa in a directory and send the findings to your Narvy dashboard (needs `narvy login`)",
+        description="Scan every .apk/.aab/.apkm/.xapk/.ipa found in a directory and send the findings (never your code or binary) to your Narvy dashboard. Needs `narvy login`. Free accounts include 3 uploads.",
     )
     p_upload_all.add_argument("directory", help="Directory to search for scan targets")
     p_upload_all.add_argument("--no-recursive", action="store_true",

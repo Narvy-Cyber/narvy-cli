@@ -75,9 +75,11 @@ narvy scans                                 # recent scans on your account
 narvy upload-all ./folder-of-apps           # scan and upload every APK/AAB/IPA in a folder
 ```
 
-Uploading needs a paid plan. In CI, set `NARVY_TOKEN`. `narvy init-ci
---github`, `--gitlab` or `--bitbucket` writes a pipeline that caches the
-vulnerability database and adds `--upload` only when `NARVY_TOKEN` is set.
+Free accounts include 3 uploads; after that, uploading needs a paid plan.
+`--upload-binary` always needs a paid plan. In CI, set `NARVY_TOKEN`.
+`narvy init-ci --github`, `--gitlab` or `--bitbucket` writes a pipeline that
+caches the vulnerability database and adds `--upload` only when `NARVY_TOKEN`
+is set.
 
 ## iOS
 

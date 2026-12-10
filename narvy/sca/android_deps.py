@@ -28,6 +28,10 @@ _SOURCE_PRIORITY = {
 # Per-scan cap on unique dependencies queried (reported as partial when reached).
 _MAX_DETAIL_QUERIES = MAX_DEPENDENCIES_PER_SCAN
 
+# The scan finds the library version, never a call into its vulnerable code.
+NO_CALL_TAG = "vulnerable_version_no_call"
+NO_CALL_TEXT = "Vulnerable version present, call not verified."
+
 
 @dataclass(frozen=True)
 class _Dep:
@@ -254,7 +258,7 @@ def _finding_from_vulndb(dep: _Dep, vulndb_finding_dict: Dict[str, Any]) -> Dict
     )
 
     rule_id = f"SCA-{cve_id}"
-    return {
+    finding = {
         "rule_id": rule_id,
         "file_path": dep.maven_name,
         "name": f"{cve_id}: {dep.artifact_id}@{dep.version} (vulnerable dependency)",
@@ -278,6 +282,15 @@ def _finding_from_vulndb(dep: _Dep, vulndb_finding_dict: Dict[str, Any]) -> Dict
             "ecosystem": "Maven",
         },
     }
+    if severity != "LOW":
+        finding["original_severity"] = severity
+        finding["severity"] = "LOW"
+        finding["severity_reason"] = NO_CALL_TAG
+        finding["severity_reason_text"] = NO_CALL_TEXT
+        desc = description.rstrip()
+        sep = " " if desc.endswith((".", "!", "?")) else ". "
+        finding["details"]["description"] = f"{desc}{sep}Severity lowered from {severity} to LOW: {NO_CALL_TEXT}"
+    return finding
 
 
 def _rule_def_from_finding(finding: Dict[str, Any]) -> Dict[str, Any]:
