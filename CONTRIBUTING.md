@@ -8,7 +8,7 @@ Bug reports, false positives, missed findings and new rules are welcome.
 git clone https://github.com/Narvy-Cyber/narvy-cli.git
 cd narvy-cli
 python3 -m venv .venv
-source .venv/bin/activate          # Windows: .venv\Scripts\activate
+source .venv/bin/activate
 pip install -e ".[sign]" pytest
 python -m pytest -q tests
 ```

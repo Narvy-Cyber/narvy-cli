@@ -40,7 +40,7 @@ _PRUNE = _PRUNE_ALWAYS | _PRUNE_UNLESS_APP
 # Sample / doc / test trees: an Xcode project or a package.json there is an
 # example, not a product app (an SDK repo with an example/ iOS app is the SDK).
 NON_PRODUCT_DIR_RE = re.compile(
-    r"^(examples?|samples?|demos?|docs?|documentation|tests?|fixtures?|testdata|"
+    r"^(examples?|samples?|demos?|docs?|documentation|tests?|fixtures?|test[-_]?fixtures?|testdata|"
     r"benchmarks?|third[-_]?party|external|deps)$",
     re.IGNORECASE,
 )

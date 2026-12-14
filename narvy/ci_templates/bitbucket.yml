@@ -22,7 +22,7 @@ definitions:
           - narvy-vulndb
         script:
           - pip install --upgrade pip
-          - pip install "narvy-cli>=1.3.13"
+          - pip install "narvy-cli==@NARVY_VERSION@"
           - narvy scan . --output sarif --file narvy-results.sarif --fail-on high ${NARVY_TOKEN:+--upload}
         artifacts:
           - narvy-results.sarif

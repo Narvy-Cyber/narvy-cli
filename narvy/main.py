@@ -553,6 +553,247 @@ def _subdir_has(target_path: str, subdir: str, exts, names=(), max_depth: int = 
     return False
 
 
+# Deep enough for any real repository; the walk is also bounded by folder count.
+_ANY_DEPTH = 32
+_PACKAGE_WALK_MAX_DIRS = 50000
+
+# A package root: a manifest, with code of its language in the package (in
+# `code_dirs` of it when given). (label, manifests, code extensions,
+# code_dirs, scan modes that analyse the language). Dart has no analyzer in
+# any mode; the others are analysed by the web/backend scan only. Swift /
+# Obj-C and Java / Kotlin trees have their own notes below.
+_PACKAGE_LANGUAGES = (
+    ("Dart", ("pubspec.yaml",), (".dart",), ("lib", "bin"), ()),
+    ("Rust", ("Cargo.toml",), (".rs",), None, ("web-source",)),
+    ("Go", ("go.mod",), (".go",), None, ("web-source",)),
+    ("Python", ("pyproject.toml", "setup.py", "Pipfile", "requirements.txt"), (".py",), None,
+     ("web-source",)),
+    ("Ruby", ("Gemfile",), (".rb",), None, ("web-source",)),
+    ("PHP", ("composer.json",), (".php",), None, ("web-source",)),
+    ("C#", (".csproj",), (".cs",), None, ("web-source",)),
+    ("JavaScript/TypeScript", ("package.json",), _JS_CODE_EXTS, None, ("web-source",)),
+)
+# Never product code of the scanned app: vendored, generated, tool caches.
+_PACKAGE_SKIP_DIRS = frozenset({
+    "node_modules", "Pods", "Carthage", "vendor", "DerivedData", ".gradle", "__pycache__",
+    "venv", ".venv", ".build", "build", "dist", "out", "target", "coverage", ".dart_tool",
+    "fastlane", "Dependencies",
+})
+# Cordova's generated and vendored trees. A Flutter app kept there is still an
+# app (its Dart is named); other code there is not the app's own.
+_GENERATED_APP_DIRS = frozenset({"platforms", "plugins"})
+# Build, release, CI and docs-site tooling: the scripts there (Ruby, Python,
+# JavaScript) are not the app's code.
+_SCRIPT_TOOLING_DIRS = frozenset({
+    "scripts", "script", "ci_scripts", "tools", "tool", "taskcluster", "website",
+})
+_SCRIPT_LANGUAGES = frozenset({"Ruby", "Python", "JavaScript/TypeScript"})
+# Desktop builds of a cross-platform repo: not part of an Android or iOS app.
+_DESKTOP_DIR_RE = re.compile(r"^(desktop|linux|windows.*)$", re.IGNORECASE)
+_MOBILE_MODES = frozenset({"android-source", "ios-source"})
+# Gems that only build, test, lint or release a mobile app.
+_TOOLING_GEM_RE = re.compile(
+    r"^(fastlane|fastlane-plugin-.*|cocoapods|cocoapods-.*|danger|danger-.*|xcpretty|xcpretty-.*|"
+    r"slather|jazzy|xcodeproj|xcov|xcode-install|xcinvoke|xcresult|trainer|rubocop|rubocop-.*|"
+    r"rake|bundler|dotenv|plist|octokit|json|colorize|highline|terminal-table|commander|"
+    r"git|httparty|rest-client|nokogiri|abbrev|base64|mutex_m|bigdecimal|ostruct|logger)$")
+_GEM_LINE_RE = re.compile(r"""^\s*gem\s+['"]([^'"]+)['"]""", re.MULTILINE)
+# Python packages that only lint, format, test or release.
+_TOOLING_PY_RE = re.compile(
+    r"^(pre-commit|ruff|black|flake8.*|isort|mypy|pylint|pytest.*|tox|nox|coverage|"
+    r"bump2version|bumpversion|yamllint|codespell|pip|setuptools|wheel|twine)$", re.IGNORECASE)
+_PY_REQ_RE = re.compile(r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)", re.MULTILINE)
+# JavaScript files that only configure tools (commitlint, eslint, prettier...).
+_JS_CONFIG_FILE_RE = re.compile(
+    r"^(\..*|.*\.config\.[cm]?[jt]s|(gruntfile|gulpfile|dangerfile)\.[cm]?[jt]s)$", re.IGNORECASE)
+_MODE_LABEL = {"android-source": "Android", "ios-source": "iOS", "web-source": "web/backend"}
+
+
+def _manifest_matches(filenames, manifests) -> bool:
+    return any((m in filenames) if not m.startswith(".") else any(f.endswith(m) for f in filenames)
+               for m in manifests)
+
+
+def _is_tooling_manifest(label: str, d: str, filenames) -> bool:
+    """A Gemfile, requirements.txt or pyproject.toml that only pins build,
+    test or release tools: not a package of the app."""
+    def _read(name):
+        try:
+            with open(os.path.join(d, name), encoding="utf-8", errors="ignore") as fh:
+                return fh.read(200000)
+        except OSError:
+            return ""
+    if label == "Ruby":
+        if any(f.endswith(".gemspec") for f in filenames):
+            return False
+        gems = _GEM_LINE_RE.findall(_read("Gemfile"))
+        return all(_TOOLING_GEM_RE.match(g) for g in gems)
+    if label == "Python":
+        if "setup.py" in filenames or "Pipfile" in filenames:
+            return False
+        if "pyproject.toml" in filenames:
+            tables = re.findall(r"^\s*\[+([^\]]+)\]", _read("pyproject.toml"), re.MULTILINE)
+            if any(not tb.strip().startswith("tool.") for tb in tables):
+                return False
+        if "requirements.txt" in filenames:
+            reqs = [r for r in _PY_REQ_RE.findall(_read("requirements.txt"))]
+            if not all(_TOOLING_PY_RE.match(r) for r in reqs):
+                return False
+        return True
+    return False
+
+
+def _code_files(label: str, exts, filenames):
+    if label == "JavaScript/TypeScript":
+        return [f for f in filenames if f.endswith(exts) and not _JS_CONFIG_FILE_RE.match(f)]
+    return [f for f in filenames if f.endswith(exts)]
+
+
+def _prune_dir(name: str, scan_mode: str) -> bool:
+    """Folders no unanalysed-code check walks into."""
+    return (name.startswith(".") or name in _PACKAGE_SKIP_DIRS
+            or bool(app_inventory.NON_PRODUCT_DIR_RE.match(name))
+            or name.endswith((".xcodeproj", ".xcworkspace"))
+            or (scan_mode in _MOBILE_MODES and bool(_DESKTOP_DIR_RE.match(name))))
+
+
+def _unanalysed_package_roots(target_path: str, scan_mode: str, plan) -> Dict[str, List[str]]:
+    """{language: {package root: {folders holding its code}}}, absolute, for
+    the package roots of the scanned project (another app's folders left to
+    that app's note) whose language no pass of this scan analyses. A manifest
+    without code of its language (a workspace file, a tooling package.json)
+    is not a package, nor is a tooling Gemfile / requirements.txt /
+    pyproject.toml, nor scripts in a tooling folder."""
+    modes = {scan_mode} | {m for m, _d in (plan or {}).get("parts", [])}
+    langs = [lang for lang in _PACKAGE_LANGUAGES if not modes & set(lang[4])]
+    if not langs:
+        return {}
+    root = os.path.abspath(target_path)
+    candidates: Dict[str, set] = {lang[0]: set() for lang in langs}
+    code_dirs: Dict[str, List[str]] = {lang[0]: [] for lang in langs}
+    seen = 0
+    for dirpath, dirnames, filenames in os.walk(root):
+        seen += 1
+        if seen > _PACKAGE_WALK_MAX_DIRS:
+            break
+        dirnames[:] = sorted(x for x in dirnames if not _prune_dir(x, scan_mode))
+        d = os.path.abspath(dirpath)
+        if app_inventory.in_other_app(d, root, plan or {}):
+            continue
+        segs = set(os.path.relpath(d, root).split(os.sep))
+        for label, manifests, exts, _cd, _m in langs:
+            if label != "Dart" and segs & _GENERATED_APP_DIRS:
+                continue
+            if label in _SCRIPT_LANGUAGES and segs & _SCRIPT_TOOLING_DIRS:
+                continue
+            if _manifest_matches(filenames, manifests) \
+                    and not _is_tooling_manifest(label, d, filenames):
+                candidates[label].add(d)
+            if _code_files(label, exts, filenames):
+                code_dirs[label].append(d)
+    out: Dict[str, Dict[str, set]] = {}
+    for label, _manifests, _exts, only_in, _m in langs:
+        found: Dict[str, set] = {}
+        roots = candidates[label]
+        for d in code_dirs[label]:
+            # the nearest package root of this language holding the code
+            cur = d
+            while True:
+                if cur in roots:
+                    break
+                if cur == root or not cur.startswith(root + os.sep):
+                    cur = None
+                    break
+                cur = os.path.dirname(cur)
+            if cur is None:
+                continue
+            first = os.path.relpath(d, cur).split(os.sep)[0]
+            if only_in and (d == cur or first not in only_in):
+                continue
+            # where the code is: the package folder itself, or its top folders holding code
+            found.setdefault(cur, set()).add(cur if d == cur else os.path.join(cur, first))
+        if found:
+            out[label] = found
+    return out
+
+
+def _where(target_path: str, d: str) -> str:
+    rel = os.path.relpath(d, target_path)
+    return "the repository root" if rel in ("", ".") else rel.replace(os.sep, "/") + "/"
+
+
+def _listing(items: List[str], limit: int = 5) -> str:
+    shown = ", ".join(items[:limit])
+    return shown + (f" and {len(items) - limit} more" if len(items) > limit else "")
+
+
+def _unanalysed_package_notes(target_path, scan_mode, plan, covers_android, covers_ios) -> List[str]:
+    notes: List[str] = []
+    found = _unanalysed_package_roots(target_path, scan_mode, plan)
+    root = os.path.abspath(target_path)
+    chosen = (plan or {}).get("chosen") or []
+    app_dir = chosen[0][0] if chosen and chosen[0][1] == "hybrid" else root
+    for label, by_root in found.items():
+        dirs = sorted(by_root)
+        if label == "Dart":
+            rest = [d for d in dirs if d != app_dir]
+            if app_dir in dirs:
+                where = "" if app_dir == root else f" in {_where(target_path, app_dir)}"
+                if covers_android and covers_ios:
+                    notes.append(
+                        f"Dart/Flutter code{where} (pubspec.yaml and lib/*.dart) is present but was "
+                        "NOT scanned - Narvy has no Dart source analyzer. The native android/ and "
+                        "ios/ shells of the app were scanned."
+                    )
+                else:
+                    notes.append(
+                        f"Dart/Flutter code{where} (pubspec.yaml and lib/*.dart) is present but was "
+                        "NOT scanned - only the native shell was. Narvy has no Dart source analyzer; "
+                        "scan the native android/ and ios/ shells separately for now."
+                    )
+            if rest:
+                notes.append(
+                    f"Dart code in {_listing([_where(target_path, d) for d in rest])} (pubspec.yaml) "
+                    "is present but was NOT scanned - Narvy has no Dart source analyzer."
+                )
+            continue
+        if label == "JavaScript/TypeScript":
+            # The scanned folder's own package.json has its note above.
+            dirs = [d for d in dirs if d != root]
+            if not dirs:
+                continue
+        # A package below the scanned folder is named by its folder; one at the
+        # scanned folder's root by the folders holding its code.
+        where = _listing(sorted({_where(target_path, c) for d in dirs
+                                 for c in (by_root[d] if d == root else (d,))}))
+        nested = [d for d in dirs if d != root]
+        how = ""
+        if len(nested) == 1:
+            how = f" Scan it with `narvy scan {os.path.join(target_path, os.path.relpath(nested[0], root))}`."
+        elif nested:
+            how = " Scan each folder with `narvy scan <folder>`."
+        notes.append(
+            f"{label} code in {where} is present but was NOT scanned - this "
+            f"{_MODE_LABEL.get(scan_mode, scan_mode)} scan does not analyse {label}.{how}"
+        )
+    return notes
+
+
+def _with_unanalysed_code(structural, notes):
+    """The structural coverage of a source scan that left code unanalysed (a
+    language with no analyzer, a tree this mode does not cover): "partial",
+    with the lines. A worse status (not_run, incomplete) is kept."""
+    if not notes or not structural:
+        return structural
+    out = dict(structural)
+    if out.get("status") == "complete":
+        out["status"] = "partial"
+    joined = " ".join(notes)
+    out["note"] = (out["note"] + " " + joined) if out.get("note") else joined
+    out["unanalysed_code"] = list(notes)
+    return out
+
+
 def _uncovered_surface_notes(target_path: str, scan_mode: str, app_plan=None) -> List[str]:
     """Notes for code surfaces in a hybrid repo that the chosen scan mode does not cover.
 
@@ -574,27 +815,16 @@ def _uncovered_surface_notes(target_path: str, scan_mode: str, app_plan=None) ->
 
     # JS/TS primary code (RN / Capacitor): root package.json + JS outside native shells.
     if not covers_js and os.path.isfile(os.path.join(target_path, "package.json")) \
-       and _has_code_outside(target_path, _JS_CODE_EXTS, _HYBRID_SKIP_DIRS):
+       and _has_product_code(target_path, scan_mode, "JavaScript/TypeScript", _JS_CODE_EXTS,
+                             skip=_HYBRID_SKIP_DIRS):
         notes.append(
             "JavaScript/TypeScript code (a root package.json and .js/.ts files) is "
             "present but was NOT scanned - only the native shell was. Scan it with "
             "`narvy scan <dir>/src` (or the JS/TS subdirectory)."
         )
-    # Dart / Flutter primary code.
-    if scan_mode != "web-source" and os.path.isfile(os.path.join(target_path, "pubspec.yaml")) \
-       and _subdir_has(target_path, "lib", (".dart",)):
-        if covers_android and covers_ios:
-            notes.append(
-                "Dart/Flutter code (pubspec.yaml and lib/*.dart) is present but was NOT "
-                "scanned - Narvy has no Dart source analyzer. The native android/ and "
-                "ios/ shells of the app were scanned."
-            )
-        else:
-            notes.append(
-                "Dart/Flutter code (pubspec.yaml and lib/*.dart) is present but was NOT "
-                "scanned - only the native shell was. Narvy has no Dart source analyzer; "
-                "scan the native android/ and ios/ shells separately for now."
-            )
+    # Packages whose language this scan does not analyse (Dart in every mode,
+    # Rust / Go / Python... in an Android or iOS scan), at any depth.
+    notes += _unanalysed_package_notes(target_path, scan_mode, plan, covers_android, covers_ios)
     # An ios/ tree not covered by an Android/web scan. Fall back to a tree-wide
     # check for a hybrid whose native code is scattered (e.g. Expo modules/x/ios).
     if not covers_ios and not _other_apps("ios"):
@@ -630,7 +860,8 @@ def _uncovered_surface_notes(target_path: str, scan_mode: str, app_plan=None) ->
             )
     # C/C++ has no analyzer in any scan mode (web, Android JNI, iOS). Without this
     # note a C/C++-heavy repo with one Python helper script reports "clean".
-    if _has_code_outside(target_path, _C_CPP_CODE_EXTS, _C_SKIP_DIRS):
+    if _has_product_code(target_path, scan_mode, "C/C++", _C_CPP_CODE_EXTS, skip=_C_SKIP_DIRS,
+                         stub_bytes=_C_STUB_MAX_BYTES):
         notes.append(
             "C/C++ source files (.c/.cpp/.cc) are present but were NOT analyzed - "
             "Narvy has no C/C++ rules. Memory-safety and injection issues in that "
@@ -660,7 +891,42 @@ _C_CPP_CODE_EXTS = (".c", ".cc", ".cpp", ".cxx")
 _C_SKIP_DIRS = frozenset({
     "node_modules", ".git", "build", "dist", "out", ".gradle", "Pods", "vendor",
     "__pycache__", ".dart_tool", "third_party", "third-party", "external", "deps",
+    "Dependencies",
 })
+# A C file under this size with no code block is a stub (an empty anchor for
+# a module map, a comment), not code.
+_C_STUB_MAX_BYTES = 100
+_C_COMMENT_RE = re.compile(r"//[^\n]*|/\*.*?\*/", re.DOTALL)
+
+
+def _is_stub(path: str, max_bytes: int) -> bool:
+    try:
+        if os.path.getsize(path) >= max_bytes:
+            return False
+        with open(path, encoding="utf-8", errors="ignore") as fh:
+            body = _C_COMMENT_RE.sub("", fh.read(max_bytes))
+    except OSError:
+        return True
+    return "{" not in body and ";" not in body
+
+
+def _has_product_code(target_path: str, scan_mode: str, label: str, exts, skip=(),
+                      stub_bytes: int = 0) -> bool:
+    """True if a file of ``exts`` exists in the product folders of the target,
+    at any depth (walk bounded by folder count): vendored, test, fixture and
+    sample folders, desktop builds in a mobile scan and, for script languages,
+    tooling folders and tool config files left out."""
+    seen = 0
+    for _root, dirs, files in os.walk(target_path):
+        seen += 1
+        if seen > _PACKAGE_WALK_MAX_DIRS:
+            return False
+        dirs[:] = sorted(x for x in dirs if x not in skip and not _prune_dir(x, scan_mode)
+                         and not (label in _SCRIPT_LANGUAGES and x in _SCRIPT_TOOLING_DIRS))
+        for f in _code_files(label, exts, files):
+            if not stub_bytes or not _is_stub(os.path.join(_root, f), stub_bytes):
+                return True
+    return False
 
 
 def _positive_int(value):
@@ -2446,7 +2712,8 @@ def cmd_scan(args):
 
     # Say so when a hybrid repo (RN/Flutter/Capacitor) has code this mode
     # didn't cover, instead of exiting 0 silently.
-    uncovered_notes = _uncovered_surface_notes(target_path, scan_mode, app_plan=app_plan)
+    code_gap_notes = _uncovered_surface_notes(target_path, scan_mode, app_plan=app_plan)
+    uncovered_notes = list(code_gap_notes)
     uncovered_notes += other_app_notes
     uncovered_notes += scan_meta.get("uncovered_extra", [])
     uncovered_notes += compiled_bundle.coverage_notes(scan_meta.get("compiled_bundles"))
@@ -2472,6 +2739,7 @@ def cmd_scan(args):
     if code_cov and structural_cov:
         structural_cov = {"status": "not_run", "note": code_cov["note"]}
     structural_cov = compiled_bundle.structural_coverage(structural_cov, scan_meta.get("compiled_bundles"))
+    structural_cov = _with_unanalysed_code(structural_cov, code_gap_notes)
     if structural_cov:
         scan_meta = dict(scan_meta)
         scan_meta["structural_coverage"] = structural_cov
@@ -2483,7 +2751,8 @@ def cmd_scan(args):
                 all_findings, rules,
                 encrypted=encrypted_scan,
                 encrypted_artifact_uri=os.path.basename(target_path) if encrypted_scan else None,
-                coverage_notes=compiled_bundle.coverage_notes(scan_meta.get("compiled_bundles")),
+                coverage_notes=(compiled_bundle.coverage_notes(scan_meta.get("compiled_bundles"))
+                                + code_gap_notes),
             )
             if structural_cov:
                 try:
@@ -3586,6 +3855,7 @@ def cmd_cloud_scan(args):
     _exit_on_fail_on(findings, args.fail_on, coverage_gaps=coverage_gaps)
 
 
+_CI_VERSION_TOKEN = "@NARVY_VERSION@"
 _CI_TEMPLATES = {
     "github": ("github.yml", os.path.join(".github", "workflows", "narvy.yml")),
     "gitlab": ("gitlab.yml", ".gitlab-ci.yml"),
@@ -3619,6 +3889,9 @@ def cmd_init_ci(args):
         console.print(f"[bold red]Could not read the {platform} CI template: {e}[/bold red]")
         raise SystemExit(EXIT_ERROR)
 
+    # The template installs the CLI version that wrote it: a later release
+    # never changes a pipeline that worked.
+    template_text = template_text.replace(_CI_VERSION_TOKEN, __version__)
     dest = Path(args.output_dir) / rel_dest
 
     # stat() can raise on an unreadable parent; exit clean, not with a traceback.
@@ -3668,7 +3941,7 @@ def cmd_init_ci(args):
         "bitbucket": "on every push and every pull request",
     }.get(platform, "on every push")
     console.print(
-        "[dim]It installs the CLI from PyPI with [bold]pip install \"narvy-cli>=1.3.13\"[/bold] "
+        f"[dim]It installs the CLI from PyPI with [bold]pip install \"narvy-cli=={__version__}\"[/bold] "
         f"and runs {_runs_on}.[/dim]"
     )
     if platform == "gitlab":

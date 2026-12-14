@@ -20,6 +20,8 @@ pipx install narvy-cli
 
 Python 3.10 or later.
 
+Windows: run Narvy in WSL.
+
 ## Quick start
 
 ```bash

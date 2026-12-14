@@ -148,6 +148,26 @@ def _suppressed(result: Dict[str, Any]) -> bool:
     return False
 
 
+def _coverage_messages(run: Dict[str, Any]) -> List[Dict[str, str]]:
+    """A SARIF run whose structural coverage is not complete: one ``warn``
+    scan message for the status, one per coverage line."""
+    props = run.get("properties") if isinstance(run.get("properties"), dict) else {}
+    st = props.get("structuralCoverage") if isinstance(props.get("structuralCoverage"), dict) else {}
+    status = st.get("status")
+    if not status or status == "complete":
+        return []
+    out = [{"level": "warn", "value": f"Structural coverage: {status}."}]
+    notes = props.get("coverageNotes")
+    if not isinstance(notes, list) or not notes:
+        notes = st.get("unanalysed_code") if isinstance(st.get("unanalysed_code"), list) else []
+        if not notes and st.get("note"):
+            notes = [st["note"]]
+    for note in notes:
+        if isinstance(note, str) and note:
+            out.append({"level": "warn", "value": ("Partial coverage: " + note)[:4096]})
+    return out
+
+
 def sarif_to_gitlab_sast(sarif: Dict[str, Any], *, analyzer_id: str, analyzer_name: str,
                          analyzer_version: str, vendor: str, analyzer_url: Optional[str] = None,
                          default_file: Optional[str] = None,
@@ -234,6 +254,7 @@ def sarif_to_gitlab_sast(sarif: Dict[str, Any], *, analyzer_id: str, analyzer_na
             if isinstance(help_uri, str) and help_uri.startswith(("http://", "https://")):
                 vuln["links"] = [{"url": help_uri}]
             vulns.append(vuln)
+        messages.extend(_coverage_messages(run))
 
     tool = {"id": analyzer_id, "name": analyzer_name, "version": analyzer_version or "unknown",
             "vendor": {"name": vendor}}

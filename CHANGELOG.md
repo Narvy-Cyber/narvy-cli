@@ -4,6 +4,26 @@ All notable changes to this project are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.3.15]
+
+### Fixed
+
+- Source scans: the coverage notice names every package whose language the scan does not analyse, at any depth: Dart packages (`pubspec.yaml` with code in `lib/` or `bin/`) in every mode, and Rust, Go, Python, Ruby, PHP, C# and JavaScript/TypeScript packages in an Android or iOS scan. A Flutter app in a subfolder of the repository (`app/`) is named; before, only a Flutter app at the scanned folder's root was. The packages of another app of the repository keep that app's own note.
+- Build and CI tooling is not counted as unanalysed code: Ruby, Python and JavaScript in `scripts/`, `ci_scripts/`, `tools/`, `tool/`, `taskcluster/`, `website/`; a Gemfile that only pins build and release tools (CocoaPods, fastlane, Danger...); a `requirements.txt` of lint and test tools; a `pyproject.toml` with only `[tool.*]` tables; JavaScript config files (`*.config.js`, `.eslintrc.js`...). Folders named `Dependencies/` are vendored code. In an Android or iOS scan, `desktop/`, `linux/` and `windows*/` folders are not part of the app.
+- A package at the scanned folder's root is named by the folders holding its code, not as "the repository root".
+- A Flutter app under `plugins/` or `platforms/` is named.
+- The C/C++ note looks at any depth (it stopped at 4 levels), skips test, fixture and sample folders (`test-fixtures/` included) and stub files (under 100 bytes, no code), and stops after 50,000 folders like the package walk.
+- Test and sample folders: `test-fixtures` / `test_fixtures` are recognised.
+- Source scans: when the coverage notice names code that was not analysed, `structural_coverage` is `partial` (JSON summary, SARIF `structuralCoverage`), with the lines in `unanalysed_code`. A scan that analysed everything stays `complete`. `--fail-on` is unchanged and works as for a Flutter APK: it fails on the findings, and the partial coverage does not exit with code 2.
+- SARIF: the coverage lines of a source scan are written as tool notifications, like those of a binary scan.
+- `--output gitlab`: a scan whose structural coverage is not complete carries a `warn` scan message (`Structural coverage: partial`) and one per coverage line.
+
+### Changed
+
+- `init-ci` templates (GitHub, GitLab, Bitbucket) install the exact version of the CLI that wrote them (`narvy-cli==1.3.15`).
+- `.pre-commit-hooks.yaml`: the example `rev` is the current release tag.
+- README and SETUP: on Windows, run Narvy in WSL. The native Windows instructions are removed.
+
 ## [1.3.14]
 
 ### Changed

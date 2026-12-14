@@ -306,15 +306,16 @@ def test_no_engine_path_maps_error_to_critical():
         assert "_ENGINE_SEVERITY_MAP" not in inspect.getsource(mod)
 
 
-def test_ci_templates_pin_1_3_13():
-    """1.3.13 renamed the database cache path and variable the templates use."""
+def test_ci_templates_pin_the_writing_cli_version():
+    """1.3.13 renamed the database cache path and variable the templates use;
+    1.3.15: init-ci writes the exact version of the CLI that runs it."""
     import os
     import re
     base = os.path.join(os.path.dirname(cli_main.__file__), "ci_templates")
     for n in ("github", "gitlab", "bitbucket"):
         t = open(os.path.join(base, n + ".yml")).read()
         specs = re.findall(r'pip install "?narvy-cli([<>=!~][^"\s]*)?', t)
-        assert specs == [">=1.3.13"], (n, specs)
+        assert specs == ["==" + cli_main._CI_VERSION_TOKEN], (n, specs)
 
 
 def test_bitbucket_runs_on_pull_requests_with_the_same_step():
@@ -336,7 +337,7 @@ def test_init_ci_says_when_the_pipeline_runs(monkeypatch, tmp_path, platform, sa
     buf = _console(monkeypatch)
     cli_main.cmd_init_ci(argparse.Namespace(platform=platform, output_dir=str(tmp_path), force=True))
     out = " ".join(buf.getvalue().split())
-    assert says in out and 'narvy-cli>=1.3.13' in out
+    assert says in out and f'narvy-cli=={cli_main.__version__}' in out
 
 
 def test_readme_says_nothing_is_uploaded_without_upload():
