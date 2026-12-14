@@ -9,7 +9,7 @@ from narvy import externals
 from narvy.web.scanner import WebEngineScanner
 
 TEMPLATES_ROOT = os.path.expanduser(externals.WEB_TEMPLATES_DIRS[0])
-_HAS_TEMPLATES = os.path.isdir(TEMPLATES_ROOT)
+_HAS_TEMPLATES = os.path.isdir(TEMPLATES_ROOT) and WebEngineScanner._templates_usable(TEMPLATES_ROOT)
 
 
 @unittest.skipUnless(_HAS_TEMPLATES, "local templates checkout not present in this environment")

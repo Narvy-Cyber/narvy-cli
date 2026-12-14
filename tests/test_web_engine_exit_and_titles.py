@@ -10,7 +10,8 @@ def _scanner(monkeypatch, returncode, lines=()):
     monkeypatch.setattr(web_scanner, "_ssrf_validate", lambda t: None)
     monkeypatch.setattr(WebEngineScanner, "_resolve_redirect_target",
                         lambda self, t: {"url": t, "note": None, "coverage_incomplete": False})
-    monkeypatch.setattr(WebEngineScanner, "_filter_get_only_templates", classmethod(lambda cls, t: t))
+    monkeypatch.setattr(WebEngineScanner, "_prepare_templates", lambda self: ("/templates", None))
+    monkeypatch.setattr(WebEngineScanner, "_filter_get_only_templates", classmethod(lambda cls, t, root=None: t))
     monkeypatch.setattr(WebEngineScanner, "_validate_missing_header_findings", lambda self, t, f: f)
 
     def run(cmd, **kw):

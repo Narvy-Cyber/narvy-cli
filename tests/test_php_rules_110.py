@@ -20,7 +20,7 @@ def _scan(tmp_path, files):
     out = subprocess.run(
         [code_engine.engine_bin(), "--metrics=off", "--quiet", "--json", "--jobs", "1",
          "--no-git-ignore", "--config", PHP_PACK, str(tmp_path)],
-        capture_output=True, text=True, timeout=300,
+        capture_output=True, text=True, timeout=300, env=code_engine.engine_env(),
     )
     data = json.loads(out.stdout)
     return {(r["check_id"].rsplit(".", 1)[-1], os.path.relpath(r["path"], tmp_path), r["start"]["line"])

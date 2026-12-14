@@ -11,7 +11,7 @@ from typing import Any, Dict, List, Optional
 
 import yaml
 
-from . import externals, tool_log
+from . import externals, tool_log, tool_state
 from .proc import run_tree
 from .titles import rule_title, split_message
 from .pathnorm import canonical_path
@@ -201,9 +201,11 @@ def engine_bin() -> Optional[str]:
 
 
 def engine_env() -> Dict[str, str]:
-    """Environment for engine runs: no version check, no metrics (no outbound calls)."""
+    """Environment for engine runs: no version check, no metrics (no outbound calls),
+    and its settings under Narvy's cache folder instead of the user's home."""
     env = os.environ.copy()
     env.update(externals.ENGINE_ENV)
+    env.update(externals.engine_state_env(tool_state.state_dir(tool_state.CODE_ENGINE)))
     # The engine is Python: on Windows it would write its JSON in the console code page.
     env['PYTHONUTF8'] = '1'
     env['PYTHONIOENCODING'] = 'utf-8'

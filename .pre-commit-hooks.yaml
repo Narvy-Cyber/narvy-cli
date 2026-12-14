@@ -2,7 +2,7 @@
 #
 #   repos:
 #     - repo: https://github.com/Narvy-Cyber/narvy-cli
-#       rev: v1.3.15
+#       rev: v1.3.16
 #       hooks:
 #         - id: narvy-scan
 #

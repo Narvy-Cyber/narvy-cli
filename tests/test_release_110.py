@@ -414,7 +414,8 @@ def test_every_shipped_pack_is_valid_and_alias_free():
         text = open(p).read()
         assert "&id0" not in text and "*id0" not in text, p
         r = subprocess.run([code_engine.engine_bin(), "--validate", "--metrics=off",
-                            "--quiet", "--config", p], capture_output=True, text=True, timeout=300)
+                            "--quiet", "--config", p], capture_output=True, text=True, timeout=300,
+                           env=code_engine.engine_env())
         assert r.returncode == 0, (p, r.stdout[-500:], r.stderr[-500:])
 
 

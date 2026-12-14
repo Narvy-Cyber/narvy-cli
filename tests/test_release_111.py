@@ -144,7 +144,7 @@ def test_flask_cookie_rules_fire_only_in_flask_code(tmp_path):
     _write(str(tmp_path), "other.py", "def c(r):\n    r.set_cookie('sid', 'v')\n")
     out = subprocess.run([code_engine.engine_bin(), "--config", rules, "--json", "--quiet",
                           "--metrics=off", str(tmp_path)],
-                         capture_output=True, text=True, timeout=300)
+                         capture_output=True, text=True, timeout=300, env=code_engine.engine_env())
     hits = {(r["check_id"].rsplit(".", 1)[-1], os.path.basename(r["path"]), r["start"]["line"])
             for r in json.loads(out.stdout)["results"] if "set-cookie" in r["check_id"]}
     assert hits == {("flask-set-cookie-missing-httponly", "app.py", 5),

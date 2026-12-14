@@ -4,13 +4,15 @@ import json
 import logging
 import os
 import re
+import shutil
 import subprocess
 import tempfile
+import time
 from typing import Dict, List, Optional
 
 from narvy import externals
 
-from .web_engine_binary import resolve_web_engine_binary
+from .web_engine_binary import resolve_web_engine_binary, templates_config_path, templates_dir, web_engine_env
 from .ssrf_guard import validate_url as _ssrf_validate, SSRFBlocked as _SSRFBlocked
 
 logger = logging.getLogger(__name__)
@@ -24,6 +26,11 @@ PASSIVE_TEMPLATES = [
 REQUEST_TIMEOUT = 7
 RETRIES = 1
 SUBPROCESS_TIMEOUT = 420
+TEMPLATES_INSTALL_TIMEOUT = 600
+TEMPLATES_MAX_AGE_DAYS = 7
+TEMPLATES_STAMP = ".narvy-updated"
+# Fewer templates than this under http/ is an empty or broken install.
+MIN_INSTALLED_TEMPLATES = 100
 
 # Timeout budget must scale with template count / rate-limit or a low rate limit
 # guarantees a timeout; the web engine's `-jle` writer flushes nothing on a kill.
@@ -90,7 +97,7 @@ class WebEngineScanner:
     _GET_ONLY_CACHE: Dict[str, bool] = {}
     _GET_ONLY_DISK_LOADED = False
     _GET_ONLY_DIRTY = False
-    _GET_ONLY_CACHE_VERSION = 1
+    _GET_ONLY_CACHE_VERSION = 2
     _GET_ONLY_FILTER_SIG: Optional[str] = None
 
     @classmethod
@@ -201,34 +208,68 @@ class WebEngineScanner:
                     return False
                 if block.get("raw"):
                     return False
+                # Every request goes to the target: a request to a fixed outside host (an API
+                # that validates a key read from the target, say) would hand it target data.
+                paths = block.get("path")
+                if not isinstance(paths, list) or not paths:
+                    return False
+                for path in paths:
+                    if not re.match(r"\s*(\{\{(BaseURL|RootURL)\}\}|(https?|\{\{Scheme\}\})://"
+                                    r"\{\{(Hostname|Host)\}\}(:\{\{Port\}\})?(/|$))", str(path)):
+                        return False
             return True
         except Exception as e:
             logger.warning(f"_template_is_get_only: failed to parse {yaml_path}, excluding from passive set: {e}")
             return False
 
-    _WEB_ENGINE_TEMPLATES_ROOT_CANDIDATES = (
-        os.environ.get(externals.WEB_TEMPLATES_ENV) or "",
-        *(os.path.expanduser(d) for d in externals.WEB_TEMPLATES_DIRS),
-    )
+    # Templates installed before Narvy's own copy existed.
+    _WEB_ENGINE_TEMPLATES_ROOT_CANDIDATES = tuple(externals.WEB_TEMPLATES_DIRS)
+
+    @staticmethod
+    def _explicit_templates_root() -> str:
+        return os.environ.get(externals.WEB_TEMPLATES_ENV, "").strip()
+
+    @staticmethod
+    def _templates_usable(path: str) -> bool:
+        """A real install: an http/ tree with templates in it, not just the folders."""
+        n = 0
+        for _dirpath, _dirs, files in os.walk(os.path.join(path, "http")):
+            n += sum(1 for f in files if f.endswith((".yaml", ".yml")))
+            if n >= MIN_INSTALLED_TEMPLATES:
+                return True
+        return False
 
     @classmethod
     def _resolve_templates_root(cls) -> Optional[str]:
-        for candidate in cls._WEB_ENGINE_TEMPLATES_ROOT_CANDIDATES:
-            if candidate and os.path.isdir(candidate):
+        """The folder set by the user, else Narvy's copy, else an older install; an empty or
+        partial folder does not count."""
+        for candidate in (cls._explicit_templates_root(), templates_dir(),
+                          *(os.path.expanduser(d) for d in cls._WEB_ENGINE_TEMPLATES_ROOT_CANDIDATES)):
+            if candidate and os.path.isdir(candidate) and cls._templates_usable(candidate):
                 return candidate
         return None
 
+    @staticmethod
+    def _templates_age_days(root: str) -> float:
+        """Days since Narvy or the engine last installed or updated `root`."""
+        for name in (TEMPLATES_STAMP, ".checksum", "templates-checksum.txt"):
+            try:
+                return (time.time() - os.path.getmtime(os.path.join(root, name))) / 86400
+            except OSError:
+                continue
+        try:
+            return (time.time() - os.path.getmtime(root)) / 86400
+        except OSError:
+            return float("inf")
+
     @classmethod
-    def _filter_get_only_templates(cls, template_paths: List[str]) -> List[str]:
-        """Expand directories and drop non-GET/HEAD templates; input unchanged if root unresolved."""
-        root = cls._resolve_templates_root()
+    def _filter_get_only_templates(cls, template_paths: List[str], root: Optional[str] = None) -> List[str]:
+        """Expand directories and keep the templates that only send GET/HEAD to the target.
+        Empty when no templates folder is found: never the unfiltered set."""
+        root = root or cls._resolve_templates_root()
         if root is None:
-            logger.warning(
-                "_filter_get_only_templates: could not resolve a web engine "
-                "templates root - passive template set NOT method-filtered "
-                "this run (falling back to directory-prefix filtering only)"
-            )
-            return template_paths
+            logger.warning("_filter_get_only_templates: no web engine templates folder - nothing kept")
+            return []
 
         cls._load_get_only_disk_cache()
         out: List[str] = []
@@ -252,7 +293,7 @@ class WebEngineScanner:
                     dropped += 1
                     logger.warning(f"_filter_get_only_templates: dropped non-GET/HEAD template {abs_path}")
             else:
-                out.append(t)
+                logger.info(f"_filter_get_only_templates: {t} is not in {root}, skipped")
         if dropped:
             logger.info(f"_filter_get_only_templates: dropped {dropped} non-GET/HEAD/body template(s) from the passive set")
         cls._save_get_only_disk_cache()
@@ -359,6 +400,59 @@ class WebEngineScanner:
         return {"limited": limited, "statuses": statuses, "blocked": blocked,
                 "unreachable": not statuses}
 
+    def _install_templates(self) -> bool:
+        """Install or update the templates in Narvy's folder. No target is passed: this run
+        only talks to the template source. True when the folder is usable afterwards."""
+        dest = templates_dir()
+        if not self._templates_usable(dest):
+            # Narvy's own folders: a fresh install, not "no new updates" over an empty folder.
+            shutil.rmtree(dest, ignore_errors=True)
+            try:
+                os.remove(templates_config_path())
+            except OSError:
+                pass
+        cmd = [self.web_engine_bin, externals.WEB_ENGINE_UPDATE_TEMPLATES_FLAG,
+               externals.WEB_ENGINE_TEMPLATES_DIR_FLAG, dest, *externals.WEB_ENGINE_VERBOSE_FLAGS]
+        try:
+            result = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8",
+                                    errors="replace", timeout=TEMPLATES_INSTALL_TIMEOUT, env=web_engine_env())
+        except Exception as e:
+            logger.warning(f"Web engine template install failed: {e!r}")
+            return False
+        if result.returncode != 0:
+            logger.warning(f"Web engine template install exited {result.returncode}")
+            return False
+        output = (result.stdout or "") + (result.stderr or "")
+        if any(m in output for m in externals.WEB_ENGINE_ERROR_MARKERS):
+            logger.warning("Web engine template install reported an error")
+            return False
+        if not self._templates_usable(dest):
+            logger.warning(f"Web engine template install left no templates in {dest}")
+            return False
+        try:
+            with open(os.path.join(dest, TEMPLATES_STAMP), "w") as fh:
+                fh.write(time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()) + "\n")
+        except OSError:
+            pass
+        return True
+
+    def _prepare_templates(self):
+        """(templates root or None, warning or None). Installs the templates when none are
+        usable; refreshes them in Narvy's folder when older than TEMPLATES_MAX_AGE_DAYS.
+        A folder the user set is used as it is."""
+        root = self._resolve_templates_root()
+        if root is None:
+            return (templates_dir() if self._install_templates() else None), None
+        if root == self._explicit_templates_root():
+            return root, None
+        age = self._templates_age_days(root)
+        if age <= TEMPLATES_MAX_AGE_DAYS:
+            return root, None
+        if self._install_templates():
+            return templates_dir(), None
+        return root, (f"The web templates could not be updated; this scan used the installed "
+                      f"templates, last updated {int(age)} days ago.")
+
     def scan(
         self,
         target: str,
@@ -379,14 +473,25 @@ class WebEngineScanner:
         scan_target = redirect["url"]
         redirect_note = redirect["note"]
 
+        templates_root, templates_note = self._prepare_templates()
+        if templates_root is None:
+            return {"success": False, "findings": [],
+                    "error": ("the web templates could not be installed, so nothing was scanned. "
+                              "Check that github.com is reachable and run web-scan again.")}
+
         if active:
             # No -t: the web engine runs every installed template.
             templates = []
             sev = severity or ["info", "low", "medium", "high", "critical"]
         else:
             templates = [t for t in PASSIVE_TEMPLATES if not self._is_active_template(t)]
-            templates = self._filter_get_only_templates(templates)
+            templates = self._filter_get_only_templates(templates, templates_root)
             sev = severity or DEFAULT_SEVERITY
+            if not templates:
+                # No -t would make the engine run every template, active ones included.
+                return {"success": False, "findings": [],
+                        "error": (f"no passive template was found in {templates_root}, so nothing "
+                                  f"was scanned. Delete that folder and run web-scan again.")}
 
         with tempfile.NamedTemporaryFile(mode="w+", suffix=".json", delete=False) as f:
             output_file = f.name
@@ -408,6 +513,9 @@ class WebEngineScanner:
         ]
         for t in templates:
             cmd.extend(["-t", t])
+        # Its config lives under Narvy's folder, so name the templates dir every run.
+        cmd.extend([externals.WEB_ENGINE_TEMPLATES_DIR_FLAG, templates_root,
+                    externals.WEB_ENGINE_NO_UPDATE_CHECK_FLAG])
 
         # Active passes no -t, so size the timeout off a conservative set estimate, not len(0).
         subprocess_timeout = compute_subprocess_timeout(len(templates) if templates else ACTIVE_REQUEST_ESTIMATE, rate_limit)
@@ -423,7 +531,8 @@ class WebEngineScanner:
 
         try:
             result = subprocess.run(
-                cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=subprocess_timeout
+                cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=subprocess_timeout,
+                env=web_engine_env(),
             )
         except subprocess.TimeoutExpired:
             logger.error(f"Web engine scan timed out after {subprocess_timeout}s")
@@ -483,6 +592,7 @@ class WebEngineScanner:
             "coverage_incomplete": redirect.get("coverage_incomplete", False),
             "degraded": False,
             "degraded_reason": None,
+            "templates_note": templates_note,
         }
 
         # A zero-finding result is the only one a rate-limiter can fake.

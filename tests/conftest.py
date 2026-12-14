@@ -1,4 +1,12 @@
+import os
+import tempfile
+
 import pytest
+
+
+def pytest_configure(config):
+    """Collection runs the code engine (skipif conditions): keep its state out of the real home."""
+    os.environ["XDG_CACHE_HOME"] = tempfile.mkdtemp(prefix="narvy-tests-xdg-")
 
 
 @pytest.fixture(autouse=True)
@@ -21,6 +29,12 @@ def _no_vulndb_download(monkeypatch, tmp_path_factory):
     yield
     vulndb_client.configure()
     decompiler.OFFLINE = False
+
+
+@pytest.fixture(autouse=True)
+def _isolated_tool_state(monkeypatch, tmp_path_factory):
+    """No test writes the bundled tools' state into the real ~/.cache/narvy."""
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path_factory.mktemp("xdg_cache")))
 
 
 @pytest.fixture(autouse=True)

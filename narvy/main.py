@@ -3418,6 +3418,8 @@ def cmd_web_scan(args):
         log = tool_log.write("web-engine", raw)
         if log:
             console.print(f"[dim]Web engine log: {log}[/dim]")
+    if result.get("templates_note"):
+        console.print(f"[yellow]WARNING: {rich_escape(result['templates_note'])}[/yellow]")
 
     findings = result.get("findings", [])
     # Honest secret wording + masking before any output (same list as result["findings"]).

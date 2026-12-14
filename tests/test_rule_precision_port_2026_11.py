@@ -18,7 +18,7 @@ def _hits(pack, filename, code, tmp_path):
     src.write_text(textwrap.dedent(code))
     p = subprocess.run([code_engine.engine_bin(), "--metrics=off", "--quiet", "--json", "--jobs", "1",
                         "--no-git-ignore", "--config", os.path.join(RULES, pack), str(src)],
-                       capture_output=True, text=True, timeout=300)
+                       capture_output=True, text=True, timeout=300, env=code_engine.engine_env())
     out = json.loads(p.stdout)
     assert not out["errors"], out["errors"]
     return sorted((r["check_id"].rsplit(".", 1)[-1], r["start"]["line"]) for r in out["results"])

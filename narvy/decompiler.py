@@ -2,13 +2,14 @@ import subprocess
 import os
 import platform
 import re
+import shlex
 import shutil
 import zipfile
 import logging
 
 import requests  # noqa: F401 - tests patch decompiler.requests.get
 
-from narvy import externals, tool_downloads, tool_log
+from narvy import externals, tool_downloads, tool_log, tool_state
 
 from .apk_memory_preflight import (
     MIN_HEAP_MB,
@@ -307,8 +308,14 @@ def _decomp_env(xmx_mb, jre_bin_dir):
     # -Xms: the launcher's own -Xms256M would stop a smaller -Xmx from starting.
     # ExitOnOutOfMemoryError: stop at the first heap exhaustion instead of
     # grinding on for minutes, so the retry starts sooner.
-    env[externals.DECOMPILER_OPTS_ENV] = (f'-Xms{min(256, xmx_mb)}m -Xmx{xmx_mb}m '
-                        f'-XX:+ExitOnOutOfMemoryError')
+    opts = f'-Xms{min(256, xmx_mb)}m -Xmx{xmx_mb}m -XX:+ExitOnOutOfMemoryError'
+    # Its config and cache folders: XDG on Linux, user.home on macOS.
+    state = tool_state.state_dir(tool_state.DECOMPILER)
+    env.update(tool_state.xdg_env(state))
+    if platform.system() == "Darwin":
+        # The launcher evals its options: quote the path if it needs it.
+        opts += ' -Duser.home=' + shlex.quote(state)
+    env[externals.DECOMPILER_OPTS_ENV] = opts
     if jre_bin_dir:
         # decompiler.bat reads JAVA_HOME, the Unix launcher just calls `java`.
         env['JAVA_HOME'] = os.path.dirname(jre_bin_dir)

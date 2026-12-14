@@ -6,7 +6,7 @@ import textwrap
 
 import pytest
 
-from narvy import externals
+from narvy import code_engine, externals
 from narvy.web import source_analyzer as sa
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -21,7 +21,7 @@ def _hits(pack, filename, code, tmp_path):
     src.write_text(textwrap.dedent(code))
     p = subprocess.run([ENGINE, "--metrics=off", "--quiet", "--json", "--config",
                         os.path.join(RULES, pack + ".yml"), str(src)],
-                       capture_output=True, text=True, timeout=300)
+                       capture_output=True, text=True, timeout=300, env=code_engine.engine_env())
     out = json.loads(p.stdout)
     return sorted((r["check_id"].rsplit(".", 1)[-1], r["start"]["line"]) for r in out["results"])
 

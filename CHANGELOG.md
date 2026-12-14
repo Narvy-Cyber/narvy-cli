@@ -4,6 +4,17 @@ All notable changes to this project are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.3.16]
+
+### Fixed
+
+- Bundled analysis tools keep their state under Narvy's own folders: `~/.cache/narvy/tool-state/` (or `$XDG_CACHE_HOME/narvy/tool-state/`). `scan` and `doctor` no longer create folders named after these tools in your home. Only the tools' own environment changes; Narvy's `HOME` is untouched.
+- The code engine's debug log, which quoted lines of the scanned code, is no longer written. Its settings file, which held a random user id that was never sent, moves under Narvy's folder.
+- `web-scan` no longer asks the web engine's vendor for the latest versions on every scan. The templates are installed in `~/.cache/narvy/tool-state/web-engine/templates` by a separate step that sends nothing about the target, before the first scan, and again before a scan when they are more than 7 days old. The scan itself never checks for updates. If an update fails, the scan uses the templates already installed and prints a warning with their age. A templates folder installed before 1.3.16 is used until it is 7 days old, then replaced by Narvy's copy; a folder you set yourself is used as it is and never updated.
+- A templates folder without templates in it (only empty folders) counts as missing: the templates are installed in Narvy's folder.
+- The first `web-scan` on a machine without templates ran the passive set unfiltered, non-GET templates included. A passive scan now runs only from a filtered set. When the templates cannot be installed, `web-scan` stops with an error (exit code 4) instead of scanning; a passive scan also stops when no passive template is found, instead of running every template.
+- The passive set keeps only templates whose requests all go to the target. A template that sent a value read from the target to another host (for example a key checked against its provider's API) is excluded.
+
 ## [1.3.15]
 
 ### Fixed

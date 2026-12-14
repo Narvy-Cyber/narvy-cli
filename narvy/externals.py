@@ -2,10 +2,23 @@
 
 from __future__ import annotations
 
+import os
+
 # Code engine.
 ENGINE_EXE = "semgrep"
 ENGINE_EXE_WIN = "semgrep.exe"
 ENGINE_ENV = {"SEMGREP_ENABLE_VERSION_CHECK": "0", "SEMGREP_SEND_METRICS": "off"}
+
+
+def engine_state_env(state_dir: str) -> dict:
+    """Settings and version cache under `state_dir`; the debug log (it quotes scanned code) is discarded."""
+    return {
+        "SEMGREP_SETTINGS_FILE": os.path.join(state_dir, "settings.yml"),
+        "SEMGREP_VERSION_CACHE_PATH": os.path.join(state_dir, "version"),
+        "SEMGREP_LOG_FILE": os.devnull,
+    }
+
+
 ENGINE_IGNORE_FILE = ".semgrepignore"
 ENGINE_NO_IGNORE_FILES_FLAG = "--x-ignore-semgrepignore-files"
 
@@ -41,6 +54,18 @@ WEB_ENGINE_EXE = "nuclei"
 WEB_ENGINE_EXE_WIN = "nuclei.exe"
 WEB_TEMPLATES_ENV = "NUCLEI_TEMPLATES_DIR"
 WEB_TEMPLATES_DIRS = ("~/nuclei-templates", "~/.local/nuclei-templates")
+WEB_ENGINE_CONFIG_ENV = "NUCLEI_CONFIG_DIR"
+# Without it, every scan asks the vendor for the latest engine and template versions.
+WEB_ENGINE_NO_UPDATE_CHECK_FLAG = "-disable-update-check"
+# Templates dir of a run; the engine installs them there when missing (only with the check on).
+WEB_ENGINE_TEMPLATES_DIR_FLAG = "-update-template-dir"
+WEB_ENGINE_UPDATE_TEMPLATES_FLAG = "-update-templates"
+# The engine reports a failed update with exit 0; its error lines show only in verbose mode.
+WEB_ENGINE_VERBOSE_FLAGS = ("-v", "-no-color")
+WEB_ENGINE_ERROR_MARKERS = ("[ERR]", "[FTL]")
+# Records the installed templates version: left behind with an empty folder, it makes the
+# engine skip the install.
+WEB_ENGINE_TEMPLATES_CONFIG = ".templates-config.json"
 # asset -> (zip sha256, zip size, sha256 of the binary inside)
 WEB_ENGINE_PINS = {
     "nuclei_3.5.1_linux_amd64.zip": ("556826f03583ac7c7c319240cfb9e4e90ab2461049d23ca954444f11ba16c1fb", 39545868,

@@ -6,7 +6,7 @@ import platform
 import shutil
 import subprocess
 
-from narvy import externals, tool_downloads
+from narvy import externals, tool_downloads, tool_state
 
 logger = logging.getLogger(__name__)
 
@@ -86,10 +86,30 @@ def resolve_web_engine_binary(notify=None) -> str:
     return WEB_ENGINE_BIN
 
 
+def templates_dir() -> str:
+    """Where the engine installs its templates when none are found elsewhere."""
+    return os.path.join(tool_state.path(tool_state.WEB_ENGINE), "templates")
+
+
+def templates_config_path() -> str:
+    return os.path.join(tool_state.path(tool_state.WEB_ENGINE), "config", externals.WEB_ENGINE_EXE,
+                        externals.WEB_ENGINE_TEMPLATES_CONFIG)
+
+
+def web_engine_env() -> dict:
+    """The engine's config and cache folders under Narvy's own, for its subprocess only."""
+    env = os.environ.copy()
+    state = tool_state.state_dir(tool_state.WEB_ENGINE)
+    env.update(tool_state.xdg_env(state))
+    env[externals.WEB_ENGINE_CONFIG_ENV] = os.path.dirname(templates_config_path())
+    return env
+
+
 def verify_web_engine(web_engine_bin: str) -> str:
     try:
         result = subprocess.run(
-            [web_engine_bin, "-version"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=15
+            [web_engine_bin, "-version"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=15,
+            env=web_engine_env(),
         )
     except Exception as e:
         raise RuntimeError(f"Could not run the web engine: {getattr(e, 'strerror', None) or type(e).__name__}")
