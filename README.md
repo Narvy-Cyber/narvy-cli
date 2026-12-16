@@ -45,6 +45,7 @@ narvy doctor                          # check this machine
 - **Store readiness** (`store-check`): Google Play and App Store upload
   requirements, offline.
 - **Live websites** (`web-scan`): passive by default.
+  Local or private target you own: `SSRF_GUARD_ALLOW_HOSTS=127.0.0.1:8080 narvy web-scan http://127.0.0.1:8080/` (host:port, comma-separated).
 - **Cloud accounts** (`cloud-scan`): AWS and GCP, with your own credentials.
 - **Servers** (`host-audit`): over SSH.
 - **SBOM and CBOM** (`sbom`, `cbom`).

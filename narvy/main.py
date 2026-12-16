@@ -9,6 +9,7 @@ import tempfile
 import threading
 import time
 import json
+from collections import Counter
 import zipfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -3361,6 +3362,41 @@ def _web_to_sarif(findings):
     }
 
 
+def _allow_hosts_entry(url):
+    """The host:port entry of SSRF_GUARD_ALLOW_HOSTS that lets web-scan reach `url`; None for a
+    link-local address (cloud metadata lives there)."""
+    import ipaddress
+    from urllib.parse import urlsplit
+    try:
+        parts = urlsplit(url)
+        host = (parts.hostname or "").lower()
+        port = parts.port or (443 if parts.scheme.lower() == "https" else 80)
+    except ValueError:
+        return "host:port"
+    if not host:
+        return "host:port"
+    try:
+        ip = ipaddress.ip_address(host)
+        if ip.is_link_local or (getattr(ip, "ipv4_mapped", None) and ip.ipv4_mapped.is_link_local):
+            return None
+    except ValueError:
+        pass
+    return f"[{host}]:{port}" if ":" in host else f"{host}:{port}"
+
+
+def _web_finding_label(f, repeated):
+    """Title shown in the text report: the missing header is named, and a title repeated for
+    the same URL carries what the check matched."""
+    title = f.get("title", "?")
+    header = WebEngineScanner.missing_header_name(f)
+    if header:
+        return f"{title}: {header}"
+    matcher = (f.get("matcher_name") or "").strip()
+    if matcher and repeated:
+        return f"{title}: {matcher}"
+    return title
+
+
 def cmd_web_scan(args):
     telemetry.note(surface="web")
     _reject_format_as_file(args.output_file)
@@ -3389,9 +3425,15 @@ def cmd_web_scan(args):
         console.print(f"[bold red]ERROR:[/bold red] {rich_escape(str(e))}")
         if any(w in str(e) for w in ("loopback", "internal", "private")):
             console.print(
-                "[dim]web-scan only scans publicly reachable URLs. Loopback, private-network and "
-                "cloud metadata addresses are refused so a scan can never reach internal services. "
-                "Point it at the app's public or staging URL.[/dim]")
+                "[dim]web-scan only scans publicly reachable URLs by default. Loopback, private-network "
+                "and cloud metadata addresses are refused so a scan never reaches internal services "
+                "by mistake.[/dim]")
+            allow = None if "metadata" in str(e) else _allow_hosts_entry(args.url)
+            if allow:
+                # One unwrapped line, so the command can be copied as it is.
+                console.print(rich_escape(
+                    f"To scan a local or private target you own, allow its host:port (comma-separated "
+                    f"list): SSRF_GUARD_ALLOW_HOSTS={allow} narvy web-scan {args.url}"), soft_wrap=True)
         raise SystemExit(EXIT_BAD_TARGET)
 
     with scan_progress() as progress:
@@ -3442,19 +3484,21 @@ def cmd_web_scan(args):
         lines += [
             f"Total Findings: {len(findings)}", "",
         ]
+        seen = Counter((f.get("title"), f.get("url")) for f in findings)
         for f in findings:
-            lines.append(f"[{f.get('severity', '?').upper()}] {f.get('title', '?')} - {f.get('url', '')}")
+            label = _web_finding_label(f, seen[(f.get("title"), f.get("url"))] > 1)
+            lines.append(f"[{f.get('severity', '?').upper()}] {label} - {f.get('url', '')}")
         if not findings:
             lines.append("No issues found with the passive-only template set.")
         lines.append("")
         if active:
-            lines.append("This was an ACTIVE/dynamic scan: the full non-destructive")
-            lines.append("template set ran and sent non-GET detection probes (destructive tags")
-            lines.append("dos/fuzzing/brute-force/intrusive excluded). Only run active scans on")
-            lines.append("targets you own or are authorized to test.")
+            lines.append("This was an ACTIVE/dynamic scan: the non-destructive template set")
+            lines.append("ran on this scheme, host and port only and sent non-GET detection")
+            lines.append("probes (destructive tags dos/fuzzing/brute-force/intrusive excluded).")
+            lines.append("Only run active scans on targets you own or are authorized to test.")
         else:
             lines.append("This was a passive-only scan (no injection payloads sent). Re-run with")
-            lines.append("--active to send the full non-destructive dynamic template set. Only run")
+            lines.append("--active to send the non-destructive dynamic template set. Only run")
             lines.append("active scans on targets you own or are authorized to test.")
         output = "\n".join(lines)
 
@@ -4137,7 +4181,7 @@ def cli(prog=None):
     p_web = sub.add_parser("web-scan", allow_abbrev=False, parents=[verbose_parent], epilog=EXIT_CODES_HELP, formatter_class=argparse.RawDescriptionHelpFormatter, help="Scan a URL. Passive by default; --active sends real probes.")
     p_web.add_argument("url", help="Target URL to scan")
     p_web.add_argument("--active", action="store_true",
-                        help="Run the full active template set instead of passive GET-only checks. Only scan targets you are allowed to test. dos/fuzzing/brute-force/intrusive stay excluded.")
+                        help="Run the active template set instead of passive GET-only checks; requests stay on the URL's scheme, host and port. Only scan targets you are allowed to test. dos/fuzzing/brute-force/intrusive stay excluded.")
     p_web.add_argument("--rate-limit", type=int, default=WEB_MAX_RATE_LIMIT,
                         help=f"Requests per second (max {WEB_MAX_RATE_LIMIT}, enforced)")
     p_web.add_argument("--output", "-o", "--format", dest="format", choices=["text", "json", "sarif"],

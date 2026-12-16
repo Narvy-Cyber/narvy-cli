@@ -9,6 +9,7 @@ import subprocess
 import tempfile
 import time
 from typing import Dict, List, Optional
+from urllib.parse import urlparse
 
 from narvy import externals
 
@@ -29,6 +30,7 @@ SUBPROCESS_TIMEOUT = 420
 TEMPLATES_INSTALL_TIMEOUT = 600
 TEMPLATES_MAX_AGE_DAYS = 7
 TEMPLATES_STAMP = ".narvy-updated"
+TEMPLATES_MAX_DOWNLOAD_BYTES = 300 * 1024 * 1024
 # Fewer templates than this under http/ is an empty or broken install.
 MIN_INSTALLED_TEMPLATES = 100
 
@@ -40,6 +42,41 @@ SUBPROCESS_TIMEOUT_CAP = 3600
 # Rough request count of the full active set (about 10k templates). Sizes its time budget.
 ACTIVE_REQUEST_ESTIMATE = 18000
 MAX_RATE_LIMIT = 50
+
+
+NO_RESOLVER_ERROR = (
+    "no DNS resolver of this machine was found (no nameserver in /etc/resolv.conf), so nothing "
+    "was scanned: web-scan only looks names up through this machine's resolvers. On Windows, "
+    "run Narvy in WSL.")
+
+
+def system_resolvers(resolv_conf: str = "/etc/resolv.conf") -> List[str]:
+    """This machine's DNS resolvers as ip:port, from resolv.conf; empty when there is none."""
+    import ipaddress
+    out: List[str] = []
+    try:
+        with open(resolv_conf, encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                parts = line.split()
+                if len(parts) < 2 or parts[0] != "nameserver":
+                    continue
+                addr, _, zone = parts[1].partition("%")
+                try:
+                    ip = ipaddress.ip_address(addr)
+                except ValueError:
+                    continue
+                if ip.version == 6 and ip.is_link_local:
+                    # A link-local address means nothing without its interface.
+                    if not re.fullmatch(r"[A-Za-z0-9_.-]{1,32}", zone):
+                        continue
+                    entry = f"[{ip}%{zone}]:53"
+                else:
+                    entry = f"[{ip}]:53" if ip.version == 6 else f"{ip}:53"
+                if entry not in out:
+                    out.append(entry)
+    except OSError:
+        pass
+    return out
 
 
 def compute_subprocess_timeout(n_templates: int, rate_limit: int) -> int:
@@ -88,31 +125,218 @@ class WebEngineScanner:
     # Passive safety = GET/HEAD only, no body; an omitted method defaults to GET.
     _SAFE_HTTP_METHODS = ("GET", "HEAD", "")
 
+    # A request URL that keeps the scheme, host and port of the scanned URL. The engine reads
+    # "{{BaseURL}}:4040/x" as port 4040 and "http://{{Host}}/" as port 80 of the same host, so
+    # what follows the prefix must start a path, a query or a fragment.
+    _ON_TARGET_PREFIX = re.compile(
+        r"\s*(\{\{(?:BaseURL|RootURL)\}\}|\{\{Scheme\}\}://(?:\{\{Hostname\}\}|\{\{Host\}\}:\{\{Port\}\}))(.*)\Z",
+        re.S)
+    _VAR_AT_START = re.compile(r"\{\{\s*([A-Za-z0-9_-]+)\s*\}\}")
+    # Protocol blocks of a template. Only http (and ssl on an https target, in active mode)
+    # can be held to the target's scheme, host and port.
+    _PROTOCOL_KEYS = ("http", "requests", "network", "tcp", "dns", "file", "headless", "ssl",
+                      "websocket", "whois", "code", "javascript", "workflows")
+
+    @classmethod
+    def _values_of(cls, doc: dict, block: dict, name: str) -> Optional[List[str]]:
+        """The values a template variable can take, when the template lists them; else None."""
+        for scope, is_payload in ((block.get("payloads"), True), (doc.get("variables"), False),
+                                  (block.get("variables"), False)):
+            if not isinstance(scope, dict) or name not in scope:
+                continue
+            v = scope[name]
+            if isinstance(v, list) and v:
+                return [str(x) for x in v]
+            # A payload given as a string names a wordlist file: its lines are not known here.
+            if not is_payload and isinstance(v, (str, int, float)):
+                return [str(v)]
+            return None
+        return None
+
+    @classmethod
+    def _rest_stays_on_target(cls, rest: str, doc: dict, block: dict, depth: int = 0) -> bool:
+        """`rest` follows an on-target prefix: it may add a path, query or fragment, never a
+        port, a userinfo or a host suffix. A leading variable is replaced by each of the values
+        the template lists for it."""
+        if rest == "" or rest[0] in "/?#":
+            return True
+        m = cls._VAR_AT_START.match(rest)
+        if not m or depth >= 3:
+            return False
+        values = cls._values_of(doc, block, m.group(1))
+        if values is None:
+            return False
+        tail = rest[m.end():]
+        return all(cls._rest_stays_on_target(v + tail, doc, block, depth + 1) for v in values)
+
+    @classmethod
+    def _url_stays_on_target(cls, url: str, doc: dict, block: dict) -> bool:
+        m = cls._ON_TARGET_PREFIX.match(str(url))
+        return bool(m) and cls._rest_stays_on_target(m.group(2), doc, block)
+
+    # The engine looks up the name in a Host header before sending the request (to this
+    # machine's resolvers; the request itself still goes to the target). A Host that is the
+    # target's name (with a port or not), localhost, an IP, a random name ({{randstr}} with at
+    # most a TLD after it) or a word without a dot names no outside domain. An out-of-band
+    # domain, any other dotted name, a URL ({{BaseURL}}: the scheme is looked up with it), or
+    # a target name glued to more name characters ("{{Hostname}}.evil.example") is refused.
+    _OAST_HOST = re.compile(
+        r"interactsh|interact\.sh|oast\.(?:me|pro|live|site|online|fun)|oastify\.com|"
+        r"burpcollaborator\.net|dnslog\.cn|canarytokens", re.I)
+    _TARGET_NAME_VAR = r"\{\{\s*(?:Hostname|Host|FQDN|RDN|DN|SD|TLD)\s*\}\}?"
+    _TARGET_HOST_ONLY = re.compile(
+        r"\A" + _TARGET_NAME_VAR + r"(?::(?:\d{1,5}|\{\{\s*Port\s*\}\}))?\Z")
+    _TARGET_HOST_VAR = re.compile(_TARGET_NAME_VAR + r"|\{\{\s*Port\s*\}\}")
+    _URL_VAR = re.compile(r"\{\{\s*(?:BaseURL|RootURL|Scheme)\s*\}\}", re.I)
+    _RANDOM_NAME = re.compile(r"(?<![\w.-])\{\{\s*randstr[^}]*\}\}(?:\.[A-Za-z]+)?(?![\w.-])")
+    # Stands for a variable: no dot and no name character, so what is glued to it shows.
+    _PLACEHOLDER = "\x00"
+    _GLUED = re.compile(r"[\w.-]\x00|\x00[\w.-]")
+    _DOTTED_NAME = re.compile(r"(?<![\w.-])[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+")
+
+    @classmethod
+    def _host_header_is_target(cls, value, doc: Optional[dict] = None, block: Optional[dict] = None,
+                               depth: int = 0) -> bool:
+        import ipaddress
+        v = str(value).strip()
+        if cls._OAST_HOST.search(v) or cls._URL_VAR.search(v):
+            return False
+        if cls._TARGET_HOST_ONLY.match(v):
+            return True
+        v = cls._TARGET_HOST_VAR.sub(cls._PLACEHOLDER, v)
+        v = cls._RANDOM_NAME.sub(cls._PLACEHOLDER, v)
+        for m in cls._VAR_AT_START.finditer(v):
+            values = cls._values_of(doc or {}, block or {}, m.group(1)) if depth < 3 else None
+            if values is None or not all(cls._host_header_is_target(x, doc, block, depth + 1)
+                                         for x in values):
+                return False
+        v = cls._VAR_AT_START.sub(cls._PLACEHOLDER, v)
+        if cls._GLUED.search(v):
+            return False
+        for name in cls._DOTTED_NAME.findall(v.replace(cls._PLACEHOLDER, " ")):
+            try:
+                ipaddress.ip_address(name)
+            except ValueError:
+                return False
+        return True
+
+    @classmethod
+    def _raw_stays_on_target(cls, raw: str, doc: dict, block: dict) -> bool:
+        """A raw request goes to the scanned host and port unless an @Host annotation or an
+        absolute request target moves it."""
+        lines = [ln for ln in str(raw).replace("\r\n", "\n").split("\n")]
+        while lines and not lines[0].strip():
+            lines.pop(0)
+        while lines and lines[0].lstrip().startswith("@"):
+            if lines[0].lstrip().lower().startswith("@host"):
+                return False
+            lines.pop(0)
+        if not lines:
+            return False
+        if any(ln.lstrip().lower().startswith("@host") for ln in lines):
+            return False
+        parts = lines[0].split()
+        if len(parts) < 2:
+            return False
+        for ln in lines[1:]:
+            if not ln.strip():
+                break
+            name, sep, value = ln.partition(":")
+            if sep and name.strip().lower() == "host" and not cls._host_header_is_target(value, doc, block):
+                return False
+        target = parts[1]
+        if target.startswith("/") and not target.startswith("//"):
+            return True
+        return cls._url_stays_on_target(target, doc, block)
+
+    @classmethod
+    def _requests_stay_on_target(cls, doc, active: bool, https_target: bool = True) -> bool:
+        """True when every request of the template goes to the scanned scheme, host and port.
+        Passive also needs bodyless GET/HEAD and no raw request."""
+        if not isinstance(doc, dict) or doc.get("self-contained"):
+            return False
+        allowed = {"http", "requests"} | ({"ssl"} if active and https_target else set())
+        present = [k for k in cls._PROTOCOL_KEYS if doc.get(k)]
+        if not present or any(k not in allowed for k in present):
+            return False
+        for block in doc.get("ssl") or []:
+            if not isinstance(block, dict):
+                return False
+            if str(block.get("address") or "").strip() not in ("{{Host}}:{{Port}}", "{{Hostname}}"):
+                return False
+        blocks = []
+        for key in ("http", "requests"):
+            part = doc.get(key)
+            if part is None:
+                continue
+            if not isinstance(part, list):
+                return False
+            blocks.extend(part)
+        for block in blocks:
+            if not isinstance(block, dict):
+                return False
+            if not active:
+                method = str(block.get("method") or "").upper()
+                if method not in cls._SAFE_HTTP_METHODS or block.get("body") or block.get("raw"):
+                    return False
+            headers = block.get("headers") or {}
+            if not isinstance(headers, dict):
+                return False
+            if any(str(k).strip().lower() == "host" and not cls._host_header_is_target(v, doc, block)
+                   for k, v in headers.items()):
+                return False
+            # Every request goes to the target: a request to a fixed outside host (an API
+            # that validates a key read from the target, say) would hand it target data.
+            paths = block.get("path")
+            raws = block.get("raw")
+            if not paths and not raws:
+                return False
+            if paths is not None:
+                if not isinstance(paths, list):
+                    return False
+                if any(not cls._url_stays_on_target(p, doc, block) for p in paths):
+                    return False
+            if raws is not None:
+                if not isinstance(raws, list):
+                    return False
+                if any(not cls._raw_stays_on_target(r, doc, block) for r in raws):
+                    return False
+        return True
+
     # Verdict cache. Parsing every passive template (~2,700 YAML files) costs
     # seconds to minutes per scan; the verdict depends only on the file content
     # and on this filter's code, so that is the key: sha256(template bytes),
     # with the whole cache invalidated when the filter code changes. Path,
     # mtime or size are never trusted (a same-size rewrite with a preserved
-    # mtime would keep a stale verdict). Only a literal JSON true is GET-only.
+    # mtime would keep a stale verdict). Only a literal JSON true is kept.
+    # Passive verdicts are keyed by the bare hash, active ones by "<mode>:<hash>".
     _GET_ONLY_CACHE: Dict[str, bool] = {}
     _GET_ONLY_DISK_LOADED = False
     _GET_ONLY_DIRTY = False
-    _GET_ONLY_CACHE_VERSION = 2
+    _GET_ONLY_CACHE_VERSION = 3
     _GET_ONLY_FILTER_SIG: Optional[str] = None
+    _ACTIVE_MODES = ("active", "active-tls")
 
     @classmethod
     def _get_only_filter_signature(cls) -> str:
         if cls._GET_ONLY_FILTER_SIG is None:
             import hashlib
             import inspect
-            fn = cls._template_is_get_only_uncached
-            try:
-                src = inspect.getsource(fn)
-            except (OSError, TypeError):
-                code = getattr(fn, "__func__", fn).__code__
-                src = repr((code.co_code, code.co_consts, code.co_names))
-            h = hashlib.sha256(src.encode("utf-8", "replace"))
-            h.update(repr(cls._SAFE_HTTP_METHODS).encode())
+            h = hashlib.sha256()
+            for fn in (cls._template_is_get_only_uncached, cls._template_on_target_uncached,
+                       cls._requests_stay_on_target, cls._url_stays_on_target,
+                       cls._rest_stays_on_target, cls._raw_stays_on_target, cls._values_of,
+                       cls._host_header_is_target):
+                try:
+                    src = inspect.getsource(fn)
+                except (OSError, TypeError):
+                    code = getattr(fn, "__func__", fn).__code__
+                    src = repr((code.co_code, code.co_consts, code.co_names))
+                h.update(src.encode("utf-8", "replace"))
+            h.update(repr((cls._SAFE_HTTP_METHODS, cls._ON_TARGET_PREFIX.pattern,
+                           cls._PROTOCOL_KEYS, cls._OAST_HOST.pattern, cls._TARGET_HOST_VAR.pattern,
+                           cls._TARGET_HOST_ONLY.pattern, cls._URL_VAR.pattern, cls._GLUED.pattern,
+                           cls._RANDOM_NAME.pattern, cls._DOTTED_NAME.pattern)).encode())
             cls._GET_ONLY_FILTER_SIG = h.hexdigest()
         return cls._GET_ONLY_FILTER_SIG
 
@@ -120,6 +344,13 @@ class WebEngineScanner:
     def _get_only_cache_path(cls) -> str:
         return os.environ.get("NARVY_GET_ONLY_CACHE") or os.path.join(
             os.path.expanduser("~"), ".narvy", "web_engine_get_only_v%d.json" % cls._GET_ONLY_CACHE_VERSION)
+
+    @classmethod
+    def _valid_cache_key(cls, k) -> bool:
+        if not isinstance(k, str):
+            return False
+        mode, _, digest = k.rpartition(":")
+        return len(digest) == 64 and (mode == "" and ":" not in k or mode in cls._ACTIVE_MODES)
 
     @classmethod
     def _load_get_only_disk_cache(cls) -> None:
@@ -135,7 +366,7 @@ class WebEngineScanner:
                     raw.get("filter_sig") != cls._get_only_filter_signature():
                 return
             for k, v in (raw.get("entries") or {}).items():
-                if isinstance(k, str) and len(k) == 64:
+                if cls._valid_cache_key(k):
                     cls._GET_ONLY_CACHE.setdefault(k, v is True)
         except FileNotFoundError:
             pass
@@ -162,64 +393,65 @@ class WebEngineScanner:
     @classmethod
     def _template_is_get_only(cls, yaml_path: str) -> bool:
         """Cached front for _template_is_get_only_uncached, keyed by content."""
+        return cls._cached_verdict(yaml_path, "")
+
+    @classmethod
+    def _template_runs_on_target(cls, yaml_path: str, https_target: bool) -> bool:
+        """Cached front for _template_on_target_uncached (active mode)."""
+        return cls._cached_verdict(yaml_path, "active-tls" if https_target else "active")
+
+    @classmethod
+    def _uncached_verdict(cls, yaml_path: str, mode: str, content: Optional[bytes] = None) -> bool:
+        if not mode:
+            return cls._template_is_get_only_uncached(yaml_path, content=content)
+        return cls._template_on_target_uncached(yaml_path, content=content,
+                                                https_target=(mode == "active-tls"))
+
+    @classmethod
+    def _cached_verdict(cls, yaml_path: str, mode: str) -> bool:
         import hashlib
         try:
             with open(yaml_path, "rb") as fh:
                 content = fh.read()
         except OSError:
-            return cls._template_is_get_only_uncached(yaml_path)
-        key = hashlib.sha256(content).hexdigest()
+            return cls._uncached_verdict(yaml_path, mode)
+        digest = hashlib.sha256(content).hexdigest()
+        key = f"{mode}:{digest}" if mode else digest
         cached = cls._GET_ONLY_CACHE.get(key)
         if cached is not None:
             return cached
-        verdict = cls._template_is_get_only_uncached(yaml_path, content=content)
+        verdict = cls._uncached_verdict(yaml_path, mode, content=content)
         cls._GET_ONLY_CACHE[key] = verdict
         cls._GET_ONLY_DIRTY = True
         return verdict
 
+    @staticmethod
+    def _load_template(yaml_path: str, content: Optional[bytes]):
+        import yaml
+        if content is None:
+            with open(yaml_path, "rb") as fh:
+                content = fh.read()
+        return yaml.safe_load(content.decode("utf-8"))
+
     @classmethod
     def _template_is_get_only_uncached(cls, yaml_path: str, content: Optional[bytes] = None) -> bool:
-        """True if every request block is a bodyless GET or HEAD. Parse errors return False."""
+        """True if every request is a bodyless GET or HEAD to the scanned scheme, host and
+        port. Parse errors return False."""
         try:
-            import yaml
-            if content is None:
-                with open(yaml_path, "rb") as fh:
-                    content = fh.read()
-            doc = yaml.safe_load(content.decode("utf-8"))
-            if not isinstance(doc, dict):
-                return False
-            # A non-HTTP protocol block must not fall through to True.
-            _NON_HTTP_PROTOCOL_KEYS = (
-                "javascript", "network", "code", "dns", "ssl",
-                "websocket", "headless", "file",
-            )
-            if any(doc.get(k) for k in _NON_HTTP_PROTOCOL_KEYS):
-                return False
-            blocks = doc.get("http") or doc.get("requests") or []
-            if not isinstance(blocks, list):
-                return False
-            for block in blocks:
-                if not isinstance(block, dict):
-                    return False
-                method = str(block.get("method") or "").upper()
-                if method not in cls._SAFE_HTTP_METHODS:
-                    return False
-                if block.get("body"):
-                    return False
-                if block.get("raw"):
-                    return False
-                # Every request goes to the target: a request to a fixed outside host (an API
-                # that validates a key read from the target, say) would hand it target data.
-                paths = block.get("path")
-                if not isinstance(paths, list) or not paths:
-                    return False
-                for path in paths:
-                    if not re.match(r"\s*(\{\{(BaseURL|RootURL)\}\}|(https?|\{\{Scheme\}\})://"
-                                    r"\{\{(Hostname|Host)\}\}(:\{\{Port\}\})?(/|$))", str(path)):
-                        return False
-            return True
+            return cls._requests_stay_on_target(cls._load_template(yaml_path, content), active=False)
         except Exception as e:
             logger.warning(f"_template_is_get_only: failed to parse {yaml_path}, excluding from passive set: {e}")
+            return False
+
+    @classmethod
+    def _template_on_target_uncached(cls, yaml_path: str, content: Optional[bytes] = None,
+                                     https_target: bool = True) -> bool:
+        """Active mode: any method, but every request to the scanned scheme, host and port."""
+        try:
+            return cls._requests_stay_on_target(cls._load_template(yaml_path, content), active=True,
+                                                https_target=https_target)
+        except Exception as e:
+            logger.warning(f"_template_on_target: failed to parse {yaml_path}, excluding from active set: {e}")
             return False
 
     # Templates installed before Narvy's own copy existed.
@@ -296,6 +528,34 @@ class WebEngineScanner:
                 logger.info(f"_filter_get_only_templates: {t} is not in {root}, skipped")
         if dropped:
             logger.info(f"_filter_get_only_templates: dropped {dropped} non-GET/HEAD/body template(s) from the passive set")
+        cls._save_get_only_disk_cache()
+        return out
+
+    # Active mode runs the HTTP templates, and the TLS ones on an https target.
+    _ACTIVE_TEMPLATE_DIRS = ("http",)
+    _ACTIVE_TLS_TEMPLATE_DIRS = ("ssl",)
+
+    @classmethod
+    def _filter_active_templates(cls, root: str, https_target: bool) -> List[str]:
+        """Every template under the active dirs whose requests all go to the scanned scheme,
+        host and port."""
+        cls._load_get_only_disk_cache()
+        out: List[str] = []
+        dropped = 0
+        dirs = cls._ACTIVE_TEMPLATE_DIRS + (cls._ACTIVE_TLS_TEMPLATE_DIRS if https_target else ())
+        for d in dirs:
+            for dirpath, dirnames, files in os.walk(os.path.join(root, d)):
+                dirnames.sort()
+                for fname in sorted(files):
+                    if not fname.endswith((".yaml", ".yml")):
+                        continue
+                    fpath = os.path.join(dirpath, fname)
+                    if cls._template_runs_on_target(fpath, https_target):
+                        out.append(fpath)
+                    else:
+                        dropped += 1
+        if dropped:
+            logger.info(f"_filter_active_templates: dropped {dropped} template(s) that leave the target")
         cls._save_get_only_disk_cache()
         return out
 
@@ -400,40 +660,123 @@ class WebEngineScanner:
         return {"limited": limited, "statuses": statuses, "blocked": blocked,
                 "unreachable": not statuses}
 
-    def _install_templates(self) -> bool:
-        """Install or update the templates in Narvy's folder. No target is passed: this run
-        only talks to the template source. True when the folder is usable afterwards."""
-        dest = templates_dir()
-        if not self._templates_usable(dest):
-            # Narvy's own folders: a fresh install, not "no new updates" over an empty folder.
-            shutil.rmtree(dest, ignore_errors=True)
+    _TEMPLATES_TAG = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9._-]{0,63}\Z")
+
+    @classmethod
+    def _latest_templates_tag(cls) -> str:
+        """Tag of the latest templates release, read from GitHub."""
+        import requests
+        from narvy.useragent import with_ua
+        resp = requests.get(externals.WEB_TEMPLATES_LATEST_URL, timeout=30,
+                            headers=with_ua({"Accept": "application/vnd.github+json"}))
+        if resp.status_code != 200:
+            raise RuntimeError(f"templates release lookup: HTTP {resp.status_code}")
+        tag = str((resp.json() or {}).get("tag_name") or "")
+        if not cls._TEMPLATES_TAG.match(tag):
+            raise RuntimeError("templates release lookup: unexpected release name")
+        return tag
+
+    @classmethod
+    def _download_templates(cls, tag: str, dest: str) -> None:
+        """Download the templates release `tag` from GitHub and put it at `dest` atomically.
+        Raises on any failure; `dest` is then left as it was."""
+        import requests
+        from narvy import tool_downloads
+        from narvy.useragent import with_ua
+        parent = os.path.dirname(dest)
+        os.makedirs(parent, exist_ok=True)
+        fd, part = tempfile.mkstemp(prefix=".dl-", suffix=".part", dir=parent)
+        os.close(fd)
+        staging = old = None
+        try:
+            got = 0
+            with requests.get(externals.web_templates_tarball_url(tag), stream=True,
+                              timeout=TEMPLATES_INSTALL_TIMEOUT, headers=with_ua()) as resp:
+                if resp.status_code != 200:
+                    raise RuntimeError(f"templates download: HTTP {resp.status_code}")
+                with open(part, "wb") as fh:
+                    for chunk in resp.iter_content(chunk_size=1 << 20):
+                        got += len(chunk)
+                        if got > TEMPLATES_MAX_DOWNLOAD_BYTES:
+                            raise RuntimeError("templates download: larger than expected, refused")
+                        fh.write(chunk)
+            staging = tempfile.mkdtemp(prefix=".inst-", dir=parent)
+            # Refuses entries and links that would land outside `staging`.
+            tool_downloads._extract(part, "tar.gz", staging)
+            tops = [n for n in os.listdir(staging) if not n.startswith(".")]
+            if len(tops) != 1 or not os.path.isdir(os.path.join(staging, tops[0])):
+                raise RuntimeError("templates download: unexpected archive layout")
+            tree = os.path.join(staging, tops[0])
+            if not cls._templates_usable(tree):
+                raise RuntimeError("templates download: no templates in the archive")
+            cls._write_templates_stamp(tree, tag)
+            if os.path.exists(dest):
+                old = tempfile.mkdtemp(prefix=".old-", dir=parent)
+                os.rmdir(old)
+                os.replace(dest, old)
             try:
-                os.remove(templates_config_path())
+                os.replace(tree, dest)
             except OSError:
-                pass
-        cmd = [self.web_engine_bin, externals.WEB_ENGINE_UPDATE_TEMPLATES_FLAG,
-               externals.WEB_ENGINE_TEMPLATES_DIR_FLAG, dest, *externals.WEB_ENGINE_VERBOSE_FLAGS]
+                if old and not os.path.exists(dest):
+                    os.replace(old, dest)
+                    old = None
+                raise
+        finally:
+            for path in (part,):
+                try:
+                    os.remove(path)
+                except OSError:
+                    pass
+            for d in (staging, old):
+                if d:
+                    shutil.rmtree(d, ignore_errors=True)
+
+    @staticmethod
+    def _write_templates_stamp(root: str, tag: str) -> None:
+        with open(os.path.join(root, TEMPLATES_STAMP), "w") as fh:
+            fh.write(time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()) + " " + tag + "\n")
+
+    @staticmethod
+    def _installed_templates_tag(root: str) -> Optional[str]:
         try:
-            result = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8",
-                                    errors="replace", timeout=TEMPLATES_INSTALL_TIMEOUT, env=web_engine_env())
+            with open(os.path.join(root, TEMPLATES_STAMP), encoding="utf-8") as fh:
+                parts = fh.read().split()
+        except OSError:
+            return None
+        return parts[1] if len(parts) > 1 else None
+
+    @staticmethod
+    def _install_ignore_file(root: str) -> None:
+        """The engine reads its default ignore list from its config folder."""
+        src = os.path.join(root, externals.WEB_ENGINE_IGNORE_FILE)
+        if not os.path.isfile(src):
+            return
+        cfg = os.path.dirname(templates_config_path())
+        try:
+            os.makedirs(cfg, exist_ok=True)
+            shutil.copyfile(src, os.path.join(cfg, externals.WEB_ENGINE_IGNORE_FILE))
+        except OSError as e:
+            logger.info(f"web templates ignore list not copied: {e}")
+
+    def _install_templates(self) -> bool:
+        """Install or update the templates in Narvy's folder, from GitHub only. No target is
+        involved. True when the folder is usable afterwards."""
+        dest = templates_dir()
+        try:
+            tag = self._latest_templates_tag()
+            if self._templates_usable(dest) and self._installed_templates_tag(dest) == tag:
+                self._write_templates_stamp(dest, tag)
+            else:
+                self._download_templates(tag, dest)
         except Exception as e:
-            logger.warning(f"Web engine template install failed: {e!r}")
-            return False
-        if result.returncode != 0:
-            logger.warning(f"Web engine template install exited {result.returncode}")
-            return False
-        output = (result.stdout or "") + (result.stderr or "")
-        if any(m in output for m in externals.WEB_ENGINE_ERROR_MARKERS):
-            logger.warning("Web engine template install reported an error")
+            # A network error message carries the download URL; say only what failed.
+            reason = str(e) if isinstance(e, RuntimeError) else type(e).__name__
+            logger.warning(f"Web templates install failed: {reason}")
             return False
         if not self._templates_usable(dest):
-            logger.warning(f"Web engine template install left no templates in {dest}")
+            logger.warning(f"Web templates install left no templates in {dest}")
             return False
-        try:
-            with open(os.path.join(dest, TEMPLATES_STAMP), "w") as fh:
-                fh.write(time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()) + "\n")
-        except OSError:
-            pass
+        self._install_ignore_file(dest)
         return True
 
     def _prepare_templates(self):
@@ -463,6 +806,11 @@ class WebEngineScanner:
         active: bool = False,
     ) -> Dict:
         """Run a web engine scan. Active mode sends real payloads: only use it on targets you may test."""
+        # Without the machine's resolvers the engine falls back to public ones and sends them
+        # the target's name: no scan then.
+        resolvers = system_resolvers()
+        if not resolvers:
+            return {"success": False, "findings": [], "error": NO_RESOLVER_ERROR}
         try:
             _ssrf_validate(target)
         except _SSRFBlocked as e:
@@ -480,9 +828,14 @@ class WebEngineScanner:
                               "Check that github.com is reachable and run web-scan again.")}
 
         if active:
-            # No -t: the web engine runs every installed template.
-            templates = []
+            # Never the engine's whole set: it holds templates for other ports and protocols.
+            https_target = urlparse(scan_target).scheme.lower() == "https"
+            templates = self._filter_active_templates(templates_root, https_target)
             sev = severity or ["info", "low", "medium", "high", "critical"]
+            if not templates:
+                return {"success": False, "findings": [],
+                        "error": (f"no template was found in {templates_root}, so nothing "
+                                  f"was scanned. Delete that folder and run web-scan again.")}
         else:
             templates = [t for t in PASSIVE_TEMPLATES if not self._is_active_template(t)]
             templates = self._filter_get_only_templates(templates, templates_root)
@@ -495,6 +848,15 @@ class WebEngineScanner:
 
         with tempfile.NamedTemporaryFile(mode="w+", suffix=".json", delete=False) as f:
             output_file = f.name
+        # The engine's own resolvers are public ones: it would send the target's name (and any
+        # name it looks up) to them. The machine's resolvers are used instead.
+        with tempfile.NamedTemporaryFile(mode="w", suffix=".txt", delete=False, encoding="utf-8") as f:
+            f.write("".join(r + "\n" for r in resolvers))
+            resolvers_file = f.name
+        # One template per line: thousands of paths do not fit a command line everywhere.
+        with tempfile.NamedTemporaryFile(mode="w", suffix=".txt", delete=False, encoding="utf-8") as f:
+            f.write("".join(t + "\n" for t in templates))
+            templates_list = f.name
 
         cmd = [
             self.web_engine_bin,
@@ -511,14 +873,15 @@ class WebEngineScanner:
             "-severity", ",".join(sev),
             "-exclude-tags", ",".join(EXCLUDE_TAGS + (["fuzzing", "brute-force", "intrusive"] if active else [])),
         ]
-        for t in templates:
-            cmd.extend(["-t", t])
+        cmd.extend(["-t", templates_list])
+        if resolvers_file:
+            cmd.extend(["-r", resolvers_file])
         # Its config lives under Narvy's folder, so name the templates dir every run.
         cmd.extend([externals.WEB_ENGINE_TEMPLATES_DIR_FLAG, templates_root,
                     externals.WEB_ENGINE_NO_UPDATE_CHECK_FLAG])
 
-        # Active passes no -t, so size the timeout off a conservative set estimate, not len(0).
-        subprocess_timeout = compute_subprocess_timeout(len(templates) if templates else ACTIVE_REQUEST_ESTIMATE, rate_limit)
+        # Active templates send several requests each: size the timeout off a set estimate.
+        subprocess_timeout = compute_subprocess_timeout(ACTIVE_REQUEST_ESTIMATE if active else len(templates), rate_limit)
         if subprocess_timeout > SUBPROCESS_TIMEOUT:
             logger.info(
                 f"Web engine subprocess budget raised to {subprocess_timeout}s "
@@ -537,11 +900,13 @@ class WebEngineScanner:
         except subprocess.TimeoutExpired:
             logger.error(f"Web engine scan timed out after {subprocess_timeout}s")
             self._safe_unlink(output_file)
+            self._safe_unlink(templates_list)
+            self._safe_unlink(resolvers_file)
             return {
                 "success": False,
                 "error": (
                     f"scan timed out after {subprocess_timeout}s "
-                    f"({'full active template set' if active else str(len(templates)) + ' passive templates'} "
+                    f"({str(len(templates)) + (' active' if active else ' passive') + ' templates'} "
                     f"at --rate-limit {rate_limit} req/s)."
                     + (" Raise --rate-limit if the target can take it." if rate_limit < MAX_RATE_LIMIT else "")
                 ),
@@ -549,6 +914,8 @@ class WebEngineScanner:
             }
         except Exception as e:
             self._safe_unlink(output_file)
+            self._safe_unlink(templates_list)
+            self._safe_unlink(resolvers_file)
             return {"success": False, "error": "the web engine could not run", "stderr": repr(e), "findings": []}
 
         findings = []
@@ -569,6 +936,8 @@ class WebEngineScanner:
                         continue
                     findings.append(self._parse_web_engine_finding(raw))
         self._safe_unlink(output_file)
+        self._safe_unlink(templates_list)
+        self._safe_unlink(resolvers_file)
 
         # A failed run with nothing written must not read as a clean target.
         if result.returncode != 0 and not findings:
@@ -631,6 +1000,8 @@ class WebEngineScanner:
 
     @staticmethod
     def _safe_unlink(path):
+        if not path:
+            return
         try:
             os.unlink(path)
         except OSError:
@@ -728,6 +1099,17 @@ class WebEngineScanner:
         "x-content-type-options": "X-Content-Type-Options",
         "referrer-policy": "Referrer-Policy",
     }
+
+    @classmethod
+    def missing_header_name(cls, finding: Dict) -> Optional[str]:
+        """Name of the header a missing-security-header finding is about, else None."""
+        if (finding.get("template_id") or "").lower() != "http-missing-security-headers":
+            return None
+        matcher = (finding.get("matcher_name") or "").strip().lower()
+        if not matcher:
+            return None
+        return cls._MATCHER_TO_HEADER.get(matcher) or "-".join(
+            w.upper() if w in ("xss", "dns", "csp") else w.capitalize() for w in matcher.split("-"))
 
     _WAF_CHALLENGE_HEADERS = {
         "x-vercel-mitigated", "x-vercel-challenge-token", "cf-mitigated",

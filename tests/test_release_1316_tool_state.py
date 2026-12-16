@@ -20,7 +20,7 @@ import time
 
 import pytest
 
-from narvy import __version__, code_engine, decompiler, externals, tool_state
+from narvy import code_engine, decompiler, externals, tool_state
 from narvy.web import scanner as web_scanner
 from narvy.web import web_engine_binary
 from narvy.web.scanner import WebEngineScanner
@@ -162,8 +162,13 @@ def _age(root, days):
     os.utime(stamp, (t, t))
 
 
-def _web_scan(monkeypatch, legacy=(), install_works=True, install_output="", seen_at_install=None):
-    """One passive web scan; every engine call: [(cmd, env), ...], and the result."""
+INSTALL = "<templates install from GitHub>"
+LATEST_TAG = "v10.0.0"
+
+
+def _web_scan(monkeypatch, legacy=(), install_works=True, seen_at_install=None, latest=LATEST_TAG):
+    """One passive web scan; every engine call and template install: [(cmd, env), ...], and
+    the result. 1.3.17: the templates come from GitHub, not from the engine's own installer."""
     calls = []
     monkeypatch.setattr(web_scanner, "_ssrf_validate", lambda t: None)
     monkeypatch.setattr(WebEngineScanner, "_resolve_redirect_target",
@@ -173,19 +178,30 @@ def _web_scan(monkeypatch, legacy=(), install_works=True, install_output="", see
                         lambda self, t: {"limited": False, "unreachable": False, "statuses": [], "blocked": []})
     monkeypatch.setattr(WebEngineScanner, "_WEB_ENGINE_TEMPLATES_ROOT_CANDIDATES", tuple(legacy))
 
+    def latest_tag(cls):
+        return latest
+
+    def download(cls, tag, dest):
+        calls.append(([INSTALL, externals.WEB_ENGINE_TEMPLATES_DIR_FLAG, dest, tag], {}))
+        if seen_at_install is not None:
+            seen_at_install.update(dest_exists=os.path.exists(dest))
+        if not install_works:
+            raise RuntimeError("network down")
+        staged = dest + ".staged"
+        _fake_templates(staged)
+        WebEngineScanner._write_templates_stamp(staged, tag)
+        shutil.rmtree(dest, ignore_errors=True)
+        os.replace(staged, dest)
+
+    monkeypatch.setattr(WebEngineScanner, "_latest_templates_tag", classmethod(latest_tag))
+    monkeypatch.setattr(WebEngineScanner, "_download_templates", classmethod(download))
+
     def run(cmd, **kw):
-        calls.append((cmd, kw.get("env") or {}))
-        if externals.WEB_ENGINE_UPDATE_TEMPLATES_FLAG in cmd:
-            if seen_at_install is not None:
-                dest = cmd[cmd.index(externals.WEB_ENGINE_TEMPLATES_DIR_FLAG) + 1]
-                seen_at_install.update(dest_exists=os.path.exists(dest),
-                                       config_exists=os.path.exists(web_engine_binary.templates_config_path()))
-            if install_output:
-                return subprocess.CompletedProcess(cmd, 0, "", install_output)
-            if not install_works:
-                return subprocess.CompletedProcess(cmd, 1, "", "network down")
-            _fake_templates(cmd[cmd.index(externals.WEB_ENGINE_TEMPLATES_DIR_FLAG) + 1])
-            return subprocess.CompletedProcess(cmd, 0, "", "")
+        picked = []
+        if "-t" in cmd:
+            with open(cmd[cmd.index("-t") + 1], encoding="utf-8") as fh:
+                picked = ["<picked>"] + fh.read().splitlines()
+        calls.append((cmd + picked, kw.get("env") or {}))
         open(cmd[cmd.index("-jle") + 1], "w").close()
         return subprocess.CompletedProcess(cmd, 0, "", "")
 
@@ -195,10 +211,19 @@ def _web_scan(monkeypatch, legacy=(), install_works=True, install_output="", see
 
 
 def _installs(calls):
-    return [c for c, _ in calls if externals.WEB_ENGINE_UPDATE_TEMPLATES_FLAG in c]
+    return [c for c, _ in calls if c and c[0] == INSTALL]
+
+
+def _picked(scan):
+    """The templates of a scan, read from its -t list file."""
+    return scan[scan.index("<picked>") + 1:]
 
 
 def _scans(calls):
+    return [c[:c.index("<picked>")] if "<picked>" in c else c for c, _ in calls if "-jle" in c]
+
+
+def _scans_with_picked(calls):
     return [c for c, _ in calls if "-jle" in c]
 
 
@@ -234,7 +259,7 @@ def test_first_web_scan_installs_templates_without_the_target_then_filters_them(
     [scan] = _scans(calls)
     assert externals.WEB_ENGINE_NO_UPDATE_CHECK_FLAG in scan
     assert _templates_dir_of(scan) == _narvy_templates(home)
-    picked = [scan[i + 1] for i, a in enumerate(scan) if a == "-t"]
+    picked = _picked(_scans_with_picked(calls)[0])
     assert picked and all(p.startswith(_narvy_templates(home)) for p in picked)
 
 
@@ -281,29 +306,25 @@ def test_failed_update_scans_with_the_installed_templates_and_warns(home, monkey
     assert "could not be updated" in out["templates_note"] and "20 days" in out["templates_note"]
 
 
-def test_an_update_that_reports_an_error_with_exit_0_is_a_failed_update(home, monkeypatch):
-    """Offline, the engine prints its error only in verbose mode and exits 0."""
+def test_a_refresh_downloads_nothing_when_the_latest_release_is_installed(home, monkeypatch):
     _fake_templates(_narvy_templates(home))
+    WebEngineScanner._write_templates_stamp(_narvy_templates(home), LATEST_TAG)
     _age(_narvy_templates(home), 20)
-    calls, out = _web_scan(monkeypatch, install_output=(
-        "[ERR] version check failed: network is unreachable\n"
-        "[INF] No new updates found for templates\n"))
-    [install] = _installs(calls)
-    assert all(f in install for f in externals.WEB_ENGINE_VERBOSE_FLAGS)
-    assert out["success"] and "could not be updated" in out["templates_note"]
+    calls, out = _web_scan(monkeypatch)
+    assert out["success"] and out["templates_note"] is None
+    assert not _installs(calls)
+    assert web_scanner.WebEngineScanner._templates_age_days(_narvy_templates(home)) < 1
 
 
 def test_an_empty_narvy_folder_gets_a_fresh_install(home, monkeypatch):
-    """An empty folder plus the engine's record of an installed version made it answer
-    "no new updates" and install nothing."""
+    """An empty folder, even one stamped with the latest release, is installed again."""
     os.makedirs(os.path.join(_narvy_templates(home), "http"))
-    cfg = web_engine_binary.templates_config_path()
-    os.makedirs(os.path.dirname(cfg), exist_ok=True)
-    open(cfg, "w").write("{}")
+    WebEngineScanner._write_templates_stamp(_narvy_templates(home), LATEST_TAG)
     seen = {}
     calls, out = _web_scan(monkeypatch, seen_at_install=seen)
     assert out["success"]
-    assert seen == {"dest_exists": False, "config_exists": False}
+    assert len(_installs(calls)) == 1
+    assert WebEngineScanner._templates_usable(_narvy_templates(home))
 
 
 def test_a_templates_folder_set_by_the_user_is_used_as_is(home, tmp_path, monkeypatch):
@@ -343,7 +364,9 @@ def test_filter_without_a_templates_folder_keeps_nothing(home, monkeypatch):
     ("{{BaseURL}}/.env", True),
     ("{{RootURL}}/robots.txt", True),
     (" {{BaseURL}}///bin///querybuilder.feed.servlet", True),
-    ("http://{{Hostname}}/v1.24/version", True),
+    # 1.3.17: a fixed scheme leaves an https target for http on the same port.
+    ("http://{{Hostname}}/v1.24/version", False),
+    ("{{Scheme}}://{{Hostname}}/v1.24/version", True),
     ("{{Scheme}}://{{Host}}:{{Port}}/x", True),
     ("https://generativelanguage.googleapis.com/v1beta/files?key={{google_api_key}}", False),
     ("https://login.microsoftonline.com/{{Host}}/v2.0/.well-known/openid-configuration", False),
@@ -440,10 +463,6 @@ def _changelog_section(version):
     m = re.search(r"^## \[" + re.escape(version) + r"\]\n(.*?)(?=^## \[|\Z)", text, re.S | re.M)
     assert m, f"no CHANGELOG section for {version}"
     return m.group(1)
-
-
-def test_version_is_1_3_16():
-    assert __version__ == "1.3.16"
 
 
 def test_changelog_names_no_third_party_tool():

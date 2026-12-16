@@ -143,7 +143,8 @@ def validate_url(url: str) -> Tuple[str, str, int]:
     port = port_value or (443 if scheme == 'https' else 80)
 
     _allow = _allowlisted_hosts()
-    if _allow and (hostname in _allow or f"{hostname}:{port}" in _allow):
+    if _allow and (hostname in _allow or f"{hostname}:{port}" in _allow
+                   or f"[{hostname}]:{port}" in _allow):
         try:
             literal = ipaddress.ip_address(hostname)
             return url, str(literal), port

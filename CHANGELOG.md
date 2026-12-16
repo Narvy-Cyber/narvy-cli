@@ -4,6 +4,18 @@ All notable changes to this project are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.3.17]
+
+### Fixed
+
+- `web-scan` stays on the scheme, host and port of the URL you give, passive and `--active` alike. Some templates also tried other ports of the same host (80, 4040, 9091, 9182) or switched to `http://`: they are no longer run. A template counts only when every request it sends goes to the scanned scheme, host and port; requests built from a value read in the response are not run either. `--active` now runs the HTTP templates that pass this check (and the TLS ones on an https URL) instead of every installed template, so the templates that probe other ports or protocols are left out.
+- `web-scan --active` now runs only HTTP checks, and TLS checks on an https URL, against the host and port you give.
+- `web-scan` looks up names only through this machine's DNS resolvers. The web engine used public resolvers of its own and sent them the target's name. Without a resolver in `/etc/resolv.conf`, `web-scan` stops with an error instead of scanning (on Windows, run Narvy in WSL).
+- Templates whose Host header names an out-of-band or other outside domain are not run: the engine looks that name up before the request. A Host that is the target's name (with or without a port), `localhost`, an IP address or a random name still runs; the target's name with anything glued to it, or the target's URL, does not.
+- Installing and refreshing the web templates no longer contacts the web engine vendor's version server. Narvy reads the latest templates release from GitHub and downloads it from GitHub. A refresh downloads nothing when the installed release is already the latest.
+- The error for a loopback or private target (exit code 3) now shows how to allow a target you own: `SSRF_GUARD_ALLOW_HOSTS=host:port`. The README says it too.
+- The text report of `web-scan` names the missing header: `HTTP Missing Security Headers: Content-Security-Policy` instead of the same title repeated.
+
 ## [1.3.16]
 
 ### Fixed

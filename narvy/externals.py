@@ -57,12 +57,20 @@ WEB_TEMPLATES_DIRS = ("~/nuclei-templates", "~/.local/nuclei-templates")
 WEB_ENGINE_CONFIG_ENV = "NUCLEI_CONFIG_DIR"
 # Without it, every scan asks the vendor for the latest engine and template versions.
 WEB_ENGINE_NO_UPDATE_CHECK_FLAG = "-disable-update-check"
-# Templates dir of a run; the engine installs them there when missing (only with the check on).
+# Templates dir of a run.
 WEB_ENGINE_TEMPLATES_DIR_FLAG = "-update-template-dir"
-WEB_ENGINE_UPDATE_TEMPLATES_FLAG = "-update-templates"
-# The engine reports a failed update with exit 0; its error lines show only in verbose mode.
-WEB_ENGINE_VERBOSE_FLAGS = ("-v", "-no-color")
-WEB_ENGINE_ERROR_MARKERS = ("[ERR]", "[FTL]")
+# The engine's own template install asks the vendor's version server first; Narvy downloads
+# the templates release from GitHub itself instead.
+WEB_TEMPLATES_REPO = "projectdiscovery/nuclei-templates"
+WEB_TEMPLATES_LATEST_URL = f"https://api.github.com/repos/{WEB_TEMPLATES_REPO}/releases/latest"
+# Default ignore list the engine reads from its config folder.
+WEB_ENGINE_IGNORE_FILE = ".nuclei-ignore"
+
+
+def web_templates_tarball_url(tag: str) -> str:
+    return f"https://codeload.github.com/{WEB_TEMPLATES_REPO}/tar.gz/refs/tags/{tag}"
+
+
 # Records the installed templates version: left behind with an empty folder, it makes the
 # engine skip the install.
 WEB_ENGINE_TEMPLATES_CONFIG = ".templates-config.json"
