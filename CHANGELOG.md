@@ -4,6 +4,12 @@ All notable changes to this project are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- `web-scan` no longer loses findings silently on a target that rate-limits it. The web engine counted an HTTP 429 as an answer and a timed-out request as "no match", so two identical scans of the same site could give different findings while both claimed full coverage. Every answer and every failed request is now checked: the checks that got HTTP 429/503 or no answer are run again (up to twice, after the target's `Retry-After`, at 80% of the rate the target really answered at, never more than half the previous rate), and a finding matched on a throttle page is replaced by the real answer. Checks that still get no real answer are reported: the text report prints `WARNING: Incomplete coverage: the target rate-limited the scanner (N HTTP 429/503 responses), so coverage is reduced.` (the platform's wording), the JSON output sets `coverage_incomplete` and lists `coverage_notes`, the SARIF run carries `coverage: partial`, and `--fail-on` exits 2 instead of 0 when nothing reached the threshold.
+
 ## [1.3.17]
 
 ### Fixed

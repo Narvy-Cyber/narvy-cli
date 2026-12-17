@@ -8,6 +8,7 @@ import sys
 import tempfile
 import threading
 import time
+import textwrap
 import json
 from collections import Counter
 import zipfile
@@ -3342,7 +3343,7 @@ def _distinct_rules_from_results(results):
     return rules
 
 
-def _web_to_sarif(findings):
+def _web_to_sarif(findings, coverage_notes=None, coverage_incomplete=False):
     results = [_sarif_result(
         f.get("template_id", "web-finding"),
         f.get("title", f.get("description", "")),
@@ -3357,6 +3358,8 @@ def _web_to_sarif(findings):
         "runs": [{
             "tool": {"driver": {"name": "Narvy Web Scanner CLI", "informationUri": "https://narvy.io",
                                 "rules": _distinct_rules_from_results(results)}},
+            "properties": {"coverage": "partial" if (coverage_notes or coverage_incomplete) else "complete",
+                           "coverageNotes": [n["message"] for n in coverage_notes or []]},
             "results": results,
         }],
     }
@@ -3470,7 +3473,8 @@ def cmd_web_scan(args):
     if args.format == "json":
         output = json.dumps({"tool": "Narvy Web Scanner CLI", **result}, indent=2)
     elif args.format == "sarif":
-        output = json.dumps(_web_to_sarif(findings), indent=2)
+        output = json.dumps(_web_to_sarif(findings, result.get("coverage_notes"),
+                                          bool(result.get("coverage_incomplete"))), indent=2)
     else:
         lines = [
             "=" * 60, f"NARVY WEB SCAN RESULTS ({mode_label})", "=" * 60, "",
@@ -3491,6 +3495,10 @@ def cmd_web_scan(args):
         if not findings:
             lines.append("No issues found with the passive-only template set.")
         lines.append("")
+        for note in result.get("coverage_notes") or []:
+            lines += [textwrap.fill(f"WARNING: {note['message']}", 72), ""]
+        if result.get("throttle_note"):
+            lines += [textwrap.fill(result["throttle_note"], 72), ""]
         if active:
             lines.append("This was an ACTIVE/dynamic scan: the non-destructive template set")
             lines.append("ran on this scheme, host and port only and sent non-GET detection")
@@ -3503,14 +3511,18 @@ def cmd_web_scan(args):
         output = "\n".join(lines)
 
     _write_or_print(output, args.output_file)
-    coverage_gaps = []
-    if result.get("coverage_incomplete"):
+    coverage_gaps = [n["message"] for n in result.get("coverage_notes") or []]
+    if result.get("coverage_incomplete") and (result.get("redirect_note") or not coverage_gaps):
         coverage_gaps.append(
             result.get("redirect_note")
             or "Only part of the target could be scanned (a redirect led to a host the "
                "SSRF policy would not follow), so these results are incomplete - 0 "
                "findings means UNKNOWN, not clean."
         )
+    if args.format != "text":
+        # On stderr: stdout may carry the JSON or SARIF document.
+        for note in result.get("coverage_notes") or []:
+            console.print(f"[yellow]WARNING: {rich_escape(note['message'])}[/yellow]")
     _exit_on_fail_on(findings, args.fail_on, coverage_gaps=coverage_gaps)
 
 

@@ -15,6 +15,12 @@ from narvy import externals
 
 from .web_engine_binary import resolve_web_engine_binary, templates_config_path, templates_dir, web_engine_env
 from .ssrf_guard import validate_url as _ssrf_validate, SSRFBlocked as _SSRFBlocked
+from .throttle import (
+    THROTTLE_RETRY_CONCURRENCY, THROTTLE_RETRY_MAX_SECONDS, THROTTLE_RETRY_ROUNDS,
+    THROTTLE_STATUSES,
+    AnswerLedger, coverage_notes, raw_answer_status as _raw_answer_status, read_error_log,
+    read_stored_answers, recovered_note,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -42,6 +48,7 @@ SUBPROCESS_TIMEOUT_CAP = 3600
 # Rough request count of the full active set (about 10k templates). Sizes its time budget.
 ACTIVE_REQUEST_ESTIMATE = 18000
 MAX_RATE_LIMIT = 50
+ENGINE_CONCURRENCY = 25
 
 
 NO_RESOLVER_ERROR = (
@@ -107,6 +114,15 @@ class WebEngineScanner:
 
     def __init__(self, web_engine_bin: Optional[str] = None, notify=None):
         self.web_engine_bin = web_engine_bin or resolve_web_engine_binary(notify)
+        self._notify = notify
+
+    def _say(self, text: str) -> None:
+        notify = getattr(self, "_notify", None)
+        if notify:
+            try:
+                notify(text)
+            except Exception:  # noqa: BLE001 - a progress line never breaks a scan
+                pass
 
     @classmethod
     def _is_active_template(cls, template_path: str) -> bool:
@@ -846,39 +862,86 @@ class WebEngineScanner:
                         "error": (f"no passive template was found in {templates_root}, so nothing "
                                   f"was scanned. Delete that folder and run web-scan again.")}
 
-        with tempfile.NamedTemporaryFile(mode="w+", suffix=".json", delete=False) as f:
-            output_file = f.name
         # The engine's own resolvers are public ones: it would send the target's name (and any
         # name it looks up) to them. The machine's resolvers are used instead.
         with tempfile.NamedTemporaryFile(mode="w", suffix=".txt", delete=False, encoding="utf-8") as f:
             f.write("".join(r + "\n" for r in resolvers))
             resolvers_file = f.name
-        # One template per line: thousands of paths do not fit a command line everywhere.
-        with tempfile.NamedTemporaryFile(mode="w", suffix=".txt", delete=False, encoding="utf-8") as f:
-            f.write("".join(t + "\n" for t in templates))
-            templates_list = f.name
 
-        cmd = [
-            self.web_engine_bin,
-            "-u", scan_target,
-            "-jle", output_file,
-            "-rate-limit", str(rate_limit),
-            "-timeout", str(timeout),
-            "-retries", str(retries),
-            "-c", "25",
-            "-silent",
-            "-no-interactsh",
-            # Never follow a redirect to a new host.
-            "-disable-redirects",
-            "-severity", ",".join(sev),
-            "-exclude-tags", ",".join(EXCLUDE_TAGS + (["fuzzing", "brute-force", "intrusive"] if active else [])),
-        ]
-        cmd.extend(["-t", templates_list])
-        if resolvers_file:
-            cmd.extend(["-r", resolvers_file])
-        # Its config lives under Narvy's folder, so name the templates dir every run.
-        cmd.extend([externals.WEB_ENGINE_TEMPLATES_DIR_FLAG, templates_root,
-                    externals.WEB_ENGINE_NO_UPDATE_CHECK_FLAG])
+        def build_cmd(templates_list, output_file, rate, concurrency, resp_dir, error_log):
+            cmd = [
+                self.web_engine_bin,
+                "-u", scan_target,
+                "-jle", output_file,
+                "-rate-limit", str(rate),
+                "-timeout", str(timeout),
+                "-retries", str(retries),
+                "-c", str(concurrency),
+                "-silent",
+                "-no-interactsh",
+                # Never follow a redirect to a new host.
+                "-disable-redirects",
+                "-severity", ",".join(sev),
+                "-exclude-tags", ",".join(EXCLUDE_TAGS + (["fuzzing", "brute-force", "intrusive"] if active else [])),
+                # Every answer and every failed request, so throttled or unanswered checks are
+                # known: the engine itself treats a 429 as an answer and a timeout as no match.
+                "-store-resp", "-store-resp-dir", resp_dir,
+                "-elog", error_log,
+            ]
+            cmd.extend(["-t", templates_list])
+            if resolvers_file:
+                cmd.extend(["-r", resolvers_file])
+            # Its config lives under Narvy's folder, so name the templates dir every run.
+            cmd.extend([externals.WEB_ENGINE_TEMPLATES_DIR_FLAG, templates_root,
+                        externals.WEB_ENGINE_NO_UPDATE_CHECK_FLAG])
+            return cmd
+
+        def run_round(round_templates, rate, concurrency, budget):
+            """One engine run. (round dict, error dict or None)."""
+            with tempfile.NamedTemporaryFile(mode="w+", suffix=".json", delete=False) as f:
+                output_file = f.name
+            with tempfile.NamedTemporaryFile(mode="w+", suffix=".elog", delete=False) as f:
+                error_log = f.name
+            # One template per line: thousands of paths do not fit a command line everywhere.
+            with tempfile.NamedTemporaryFile(mode="w", suffix=".txt", delete=False, encoding="utf-8") as f:
+                f.write("".join(t + "\n" for t in round_templates))
+                templates_list = f.name
+            resp_dir = tempfile.mkdtemp(prefix="narvy-web-resp-")
+            cmd = build_cmd(templates_list, output_file, rate, concurrency, resp_dir, error_log)
+            logger.info(f"Web engine {'active' if active else 'passive'} scan: {' '.join(cmd[1:])}")
+            try:
+                try:
+                    proc = subprocess.run(
+                        cmd, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                        timeout=budget, env=web_engine_env(),
+                    )
+                except subprocess.TimeoutExpired:
+                    logger.error(f"Web engine scan timed out after {budget}s")
+                    return None, {"timeout": budget, "n": len(round_templates), "rate": rate}
+                except Exception as e:
+                    return None, {"error": "the web engine could not run", "stderr": repr(e)}
+                raws = []
+                if os.path.exists(output_file) and os.path.getsize(output_file) > 0:
+                    with open(output_file, "r") as fh:
+                        for line in fh:
+                            if not line.strip():
+                                continue
+                            try:
+                                raws.append(json.loads(line))
+                            except json.JSONDecodeError:
+                                logger.warning(f"Failed to parse web engine output line: {line[:100]}")
+                return {
+                    "raws": raws,
+                    "returncode": proc.returncode,
+                    "stderr": proc.stderr,
+                    "answers": read_stored_answers(resp_dir),
+                    "errors": read_error_log(error_log),
+                }, None
+            finally:
+                self._safe_unlink(output_file)
+                self._safe_unlink(templates_list)
+                self._safe_unlink(error_log)
+                shutil.rmtree(resp_dir, ignore_errors=True)
 
         # Active templates send several requests each: size the timeout off a set estimate.
         subprocess_timeout = compute_subprocess_timeout(ACTIVE_REQUEST_ESTIMATE if active else len(templates), rate_limit)
@@ -890,75 +953,95 @@ class WebEngineScanner:
                 f"default would have guaranteed a timeout)"
             )
 
-        logger.info(f"Web engine {'active' if active else 'passive'} scan: {' '.join(cmd[1:])}")
-
         try:
-            result = subprocess.run(
-                cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=subprocess_timeout,
-                env=web_engine_env(),
-            )
-        except subprocess.TimeoutExpired:
-            logger.error(f"Web engine scan timed out after {subprocess_timeout}s")
-            self._safe_unlink(output_file)
-            self._safe_unlink(templates_list)
+            first, failure = run_round(templates, rate_limit, ENGINE_CONCURRENCY, subprocess_timeout)
+            if failure is not None:
+                if "timeout" in failure:
+                    return {
+                        "success": False,
+                        "error": (
+                            f"scan timed out after {subprocess_timeout}s "
+                            f"({str(len(templates)) + (' active' if active else ' passive') + ' templates'} "
+                            f"at --rate-limit {rate_limit} req/s)."
+                            + (" Raise --rate-limit if the target can take it." if rate_limit < MAX_RATE_LIMIT else "")
+                        ),
+                        "findings": [],
+                    }
+                return {"success": False, "findings": [], **failure}
+
+            # A failed run with nothing written must not read as a clean target.
+            if first["returncode"] != 0 and not first["raws"]:
+                return {"success": False,
+                        "error": f"the web engine stopped with exit code {first['returncode']}",
+                        "stderr": first["stderr"], "findings": []}
+
+            rounds = [first]
+            ledger = AnswerLedger()
+            ledger.record(first, templates)
+            rate = rate_limit
+            for _ in range(THROTTLE_RETRY_ROUNDS):
+                again = ledger.to_rerun(templates)
+                if not again:
+                    break
+                next_rate = ledger.next_rate(rate)
+                est_requests = int(len(again) * ledger.requests_per_check()) + 1
+                if est_requests / next_rate > THROTTLE_RETRY_MAX_SECONDS:
+                    logger.info(f"scan: {len(again)} check(s) still throttled or unanswered; a re-run "
+                                f"at {next_rate} req/s would take over {THROTTLE_RETRY_MAX_SECONDS}s, "
+                                f"not done")
+                    break
+                rate = next_rate
+                wait = ledger.wait_seconds()
+                logger.info(f"scan: {len(again)} check(s) were throttled or unanswered; waiting "
+                            f"{wait}s, then running them again at {rate} req/s")
+                self._say(f"The target throttled part of the scan: running {len(again)} check"
+                          f"{'s' if len(again) != 1 else ''} again at {rate} req/s "
+                          f"(about {max(1, round((wait + est_requests / rate) / 60))} min).")
+                time.sleep(wait)
+                budget = compute_subprocess_timeout(est_requests, rate)
+                nxt, failure = run_round(again, rate, THROTTLE_RETRY_CONCURRENCY, budget)
+                if failure is not None:
+                    logger.warning(f"scan: re-run of throttled checks failed: {failure}")
+                    break
+                rounds.append(nxt)
+                ledger.record(nxt, again)
+        finally:
             self._safe_unlink(resolvers_file)
-            return {
-                "success": False,
-                "error": (
-                    f"scan timed out after {subprocess_timeout}s "
-                    f"({str(len(templates)) + (' active' if active else ' passive') + ' templates'} "
-                    f"at --rate-limit {rate_limit} req/s)."
-                    + (" Raise --rate-limit if the target can take it." if rate_limit < MAX_RATE_LIMIT else "")
-                ),
-                "findings": [],
-            }
-        except Exception as e:
-            self._safe_unlink(output_file)
-            self._safe_unlink(templates_list)
-            self._safe_unlink(resolvers_file)
-            return {"success": False, "error": "the web engine could not run", "stderr": repr(e), "findings": []}
 
         findings = []
-        if os.path.exists(output_file) and os.path.getsize(output_file) > 0:
-            with open(output_file, "r") as f:
-                for line in f:
-                    if not line.strip():
-                        continue
-                    try:
-                        raw = json.loads(line)
-                    except json.JSONDecodeError:
-                        logger.warning(f"Failed to parse web engine output line: {line[:100]}")
-                        continue
-                    template_id = (raw.get("template-id") or "").lower()
-                    matcher_name = (raw.get("matcher-name") or "").lower()
-                    if (template_id == "http-missing-security-headers"
-                            and matcher_name in self._IGNORED_HEADER_MATCHERS):
-                        continue
-                    findings.append(self._parse_web_engine_finding(raw))
-        self._safe_unlink(output_file)
-        self._safe_unlink(templates_list)
-        self._safe_unlink(resolvers_file)
-
-        # A failed run with nothing written must not read as a clean target.
-        if result.returncode != 0 and not findings:
-            return {"success": False, "error": f"the web engine stopped with exit code {result.returncode}",
-                    "stderr": result.stderr, "findings": []}
-
+        for rnd in rounds:
+            for raw in rnd["raws"]:
+                template_id = (raw.get("template-id") or "").lower()
+                matcher_name = (raw.get("matcher-name") or "").lower()
+                if (template_id == "http-missing-security-headers"
+                        and matcher_name in self._IGNORED_HEADER_MATCHERS):
+                    continue
+                # A match on a throttle page is dropped when the check got a real answer later.
+                if (_raw_answer_status(raw) in THROTTLE_STATUSES
+                        and ledger.answered(template_id)):
+                    continue
+                findings.append(self._parse_web_engine_finding(raw))
+        result = rounds[-1]
+        throttle = ledger.summary(len(templates), len(rounds) - 1, rate_limit, rate)
         findings = self._validate_missing_header_findings(scan_target, findings)
         findings = self._dedup_findings(findings)
         findings = self._suppress_stale_eol_fp(findings)
         findings = self._suppress_uncorroborated_tech_eol(findings)
 
+        notes = coverage_notes(throttle)
         out = {
             "success": True,
             "findings": findings,
             "total_findings": len(findings),
-            "stderr": result.stderr,
-            "returncode": result.returncode,
+            "stderr": result["stderr"],
+            "returncode": result["returncode"],
             "target": target,
             "scanned_url": scan_target,
             "redirect_note": redirect_note,
-            "coverage_incomplete": redirect.get("coverage_incomplete", False),
+            "coverage_incomplete": bool(redirect.get("coverage_incomplete", False) or notes),
+            "coverage_notes": notes,
+            "throttle": throttle,
+            "throttle_note": recovered_note(throttle),
             "degraded": False,
             "degraded_reason": None,
             "templates_note": templates_note,
