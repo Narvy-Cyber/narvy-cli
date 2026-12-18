@@ -163,6 +163,7 @@ def scan_progress():
 
 
 WEB_MAX_RATE_LIMIT = 50
+WEB_DEFAULT_RATE_LIMIT = 20
 
 # getpass raises termios.error/EOFError under CI (non-TTY/closed stdin); termios is POSIX-only.
 _GETPASS_ERRORS = [EOFError, KeyboardInterrupt, OSError]
@@ -4194,8 +4195,10 @@ def cli(prog=None):
     p_web.add_argument("url", help="Target URL to scan")
     p_web.add_argument("--active", action="store_true",
                         help="Run the active template set instead of passive GET-only checks; requests stay on the URL's scheme, host and port. Only scan targets you are allowed to test. dos/fuzzing/brute-force/intrusive stay excluded.")
-    p_web.add_argument("--rate-limit", type=int, default=WEB_MAX_RATE_LIMIT,
-                        help=f"Requests per second (max {WEB_MAX_RATE_LIMIT}, enforced)")
+    p_web.add_argument("--rate-limit", type=int, default=WEB_DEFAULT_RATE_LIMIT,
+                        help=f"Requests per second (default {WEB_DEFAULT_RATE_LIMIT}, max "
+                             f"{WEB_MAX_RATE_LIMIT}, enforced). Checks the target throttles are "
+                             f"run again more slowly.")
     p_web.add_argument("--output", "-o", "--format", dest="format", choices=["text", "json", "sarif"],
                        default="text", type=str.lower,
                        help="Output format: text (default), json or sarif. Consistent with `scan`: -o = format.")

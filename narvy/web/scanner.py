@@ -6,7 +6,9 @@ import os
 import re
 import shutil
 import subprocess
+import signal
 import tempfile
+import threading
 import time
 from typing import Dict, List, Optional
 from urllib.parse import urlparse
@@ -18,8 +20,8 @@ from .ssrf_guard import validate_url as _ssrf_validate, SSRFBlocked as _SSRFBloc
 from .throttle import (
     THROTTLE_RETRY_CONCURRENCY, THROTTLE_RETRY_MAX_SECONDS, THROTTLE_RETRY_ROUNDS,
     THROTTLE_STATUSES,
-    AnswerLedger, coverage_notes, raw_answer_status as _raw_answer_status, read_error_log,
-    read_stored_answers, recovered_note,
+    AnswerDrain, AnswerLedger, coverage_notes, raw_answer_status as _raw_answer_status, read_error_log,
+    recovered_note,
 )
 
 logger = logging.getLogger(__name__)
@@ -48,6 +50,8 @@ SUBPROCESS_TIMEOUT_CAP = 3600
 # Rough request count of the full active set (about 10k templates). Sizes its time budget.
 ACTIVE_REQUEST_ESTIMATE = 18000
 MAX_RATE_LIMIT = 50
+# Many sites throttle above about 20 req/s per client; 20 keeps most scans in one pass.
+DEFAULT_RATE_LIMIT = 20
 ENGINE_CONCURRENCY = 25
 
 
@@ -91,6 +95,10 @@ def compute_subprocess_timeout(n_templates: int, rate_limit: int) -> int:
     needed = (max(int(n_templates), 0) / rate) * TIMEOUT_SAFETY_FACTOR
     return int(min(max(SUBPROCESS_TIMEOUT, needed + TIMEOUT_FIXED_OVERHEAD),
                    SUBPROCESS_TIMEOUT_CAP))
+def _exit_on_sigterm(signum, frame):
+    raise SystemExit(128 + signum)
+
+
 DEFAULT_SEVERITY = ["critical", "high", "medium", "low", "info"]
 EXCLUDE_TAGS = ["dos"]
 
@@ -815,7 +823,7 @@ class WebEngineScanner:
     def scan(
         self,
         target: str,
-        rate_limit: int = 50,
+        rate_limit: int = DEFAULT_RATE_LIMIT,
         timeout: int = REQUEST_TIMEOUT,
         retries: int = RETRIES,
         severity: Optional[List[str]] = None,
@@ -909,7 +917,11 @@ class WebEngineScanner:
             resp_dir = tempfile.mkdtemp(prefix="narvy-web-resp-")
             cmd = build_cmd(templates_list, output_file, rate, concurrency, resp_dir, error_log)
             logger.info(f"Web engine {'active' if active else 'passive'} scan: {' '.join(cmd[1:])}")
+            drain = AnswerDrain(resp_dir)
+            stop = threading.Event()
+            drainer = threading.Thread(target=drain.run, args=(stop,), daemon=True)
             try:
+                drainer.start()
                 try:
                     proc = subprocess.run(
                         cmd, capture_output=True, text=True, encoding="utf-8", errors="replace",
@@ -930,14 +942,20 @@ class WebEngineScanner:
                                 raws.append(json.loads(line))
                             except json.JSONDecodeError:
                                 logger.warning(f"Failed to parse web engine output line: {line[:100]}")
+                stop.set()
+                drainer.join()
                 return {
                     "raws": raws,
                     "returncode": proc.returncode,
                     "stderr": proc.stderr,
-                    "answers": read_stored_answers(resp_dir),
+                    "answers": drain.finish(),
                     "errors": read_error_log(error_log),
                 }, None
             finally:
+                stop.set()
+                if drainer.is_alive():
+                    drainer.join(timeout=10)
+                logger.info(f"stored answers peaked at {drain.peak_bytes} bytes")
                 self._safe_unlink(output_file)
                 self._safe_unlink(templates_list)
                 self._safe_unlink(error_log)
@@ -953,6 +971,12 @@ class WebEngineScanner:
                 f"default would have guaranteed a timeout)"
             )
 
+        # A SIGTERM ends the scan through the cleanup below (engine killed, stored answers and
+        # temp files removed) instead of leaving them behind.
+        term_installed, previous_term = False, None
+        if threading.current_thread() is threading.main_thread():
+            previous_term = signal.signal(signal.SIGTERM, _exit_on_sigterm)
+            term_installed = True
         try:
             first, failure = run_round(templates, rate_limit, ENGINE_CONCURRENCY, subprocess_timeout)
             if failure is not None:
@@ -994,7 +1018,7 @@ class WebEngineScanner:
                 wait = ledger.wait_seconds()
                 logger.info(f"scan: {len(again)} check(s) were throttled or unanswered; waiting "
                             f"{wait}s, then running them again at {rate} req/s")
-                self._say(f"The target throttled part of the scan: running {len(again)} check"
+                self._say(f"The target {ledger.lost_kind()} part of the scan: running {len(again)} check"
                           f"{'s' if len(again) != 1 else ''} again at {rate} req/s "
                           f"(about {max(1, round((wait + est_requests / rate) / 60))} min).")
                 time.sleep(wait)
@@ -1007,6 +1031,8 @@ class WebEngineScanner:
                 ledger.record(nxt, again)
         finally:
             self._safe_unlink(resolvers_file)
+            if term_installed:
+                signal.signal(signal.SIGTERM, previous_term if previous_term is not None else signal.SIG_DFL)
 
         findings = []
         for rnd in rounds:
@@ -1016,13 +1042,16 @@ class WebEngineScanner:
                 if (template_id == "http-missing-security-headers"
                         and matcher_name in self._IGNORED_HEADER_MATCHERS):
                     continue
-                # A match on a throttle page is dropped when the check got a real answer later.
-                if (_raw_answer_status(raw) in THROTTLE_STATUSES
-                        and ledger.answered(template_id)):
+                # A match on a throttle page is about the throttle, not the site: dropped. A 503
+                # page counts as one when the target throttles with 503s, or when the check
+                # got a real answer later.
+                status = _raw_answer_status(raw)
+                if ledger.throttle_answer(status) or (
+                        status in THROTTLE_STATUSES and ledger.answered(template_id)):
                     continue
                 findings.append(self._parse_web_engine_finding(raw))
         result = rounds[-1]
-        throttle = ledger.summary(len(templates), len(rounds) - 1, rate_limit, rate)
+        throttle = ledger.summary(len(rounds) - 1, rate_limit, rate)
         findings = self._validate_missing_header_findings(scan_target, findings)
         findings = self._dedup_findings(findings)
         findings = self._suppress_stale_eol_fp(findings)

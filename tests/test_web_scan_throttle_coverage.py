@@ -24,7 +24,7 @@ def _dump(tid, url, status, extra_headers=""):
 def _template(tmp_path, tid):
     p = tmp_path / "tpl" / f"{tid}.yaml"
     p.parent.mkdir(exist_ok=True)
-    p.write_text(f"id: {tid}\n\ninfo:\n  name: {tid}\n")
+    p.write_text(f"id: {tid}\n\ninfo:\n  name: {tid}\n\nhttp:\n  - method: GET\n    path:\n      - \"{{{{BaseURL}}}}\"\n")
     return str(p)
 
 
@@ -71,11 +71,11 @@ def test_ledger_reruns_only_throttled_or_failed_checks(tmp_path):
     assert led.answered("a") and not led.answered("b")
     led.record(_round({"b": {200: 2}, "c": {200: 1}}), [b, c])
     assert led.to_rerun([a, b, c]) == []
-    s = led.summary(3, 1, 50, 10)
+    s = led.summary(1, 50, 10)
     assert s["rate_limited"] is False and s["unanswered_checks"] == 0
     assert s["first_pass_lost_checks"] == 2
     assert throttle.coverage_notes(s) == []
-    assert throttle.recovered_note(s) == ("The target throttled part of the scan; the 2 checks involved "
+    assert throttle.recovered_note(s) == ("The target throttled or dropped part of the scan; the 2 checks involved "
                                           "were run again at 10 req/s and all got a real answer.")
 
 
@@ -105,16 +105,16 @@ def test_a_few_real_503_pages_do_not_mark_the_scan_incomplete(tmp_path):
     a = _template(tmp_path, "a")
     led = throttle.AnswerLedger()
     led.record(_round({"a": {503: throttle.SERVICE_UNAVAILABLE_MIN - 1}}), [a])
-    assert led.summary(1, 2, 50, 2)["rate_limited"] is False
+    assert led.summary(2, 50, 2)["rate_limited"] is False
     led.record(_round({"a": {503: throttle.SERVICE_UNAVAILABLE_MIN}}), [a])
-    assert led.summary(1, 2, 50, 2)["rate_limited"] is True
+    assert led.summary(2, 50, 2)["rate_limited"] is True
 
 
 def test_engine_stopping_on_the_host_marks_unanswered_checks(tmp_path):
     paths = [_template(tmp_path, f"t{i}") for i in range(40)]
     led = throttle.AnswerLedger()
     led.record(_round({"t0": {200: 1}}, errors={paths[1]: throttle.ENGINE_MAX_HOST_ERRORS}), paths)
-    s = led.summary(len(paths), 0, 50, 50)
+    s = led.summary(0, 50, 50)
     assert s["engine_stopped"] is True
     assert s["unanswered_checks"] == 39
     notes = throttle.coverage_notes(s)
@@ -126,7 +126,7 @@ def test_no_answer_recorded_at_all_is_not_complete(tmp_path):
     a = _template(tmp_path, "a")
     led = throttle.AnswerLedger()
     led.record(_round({}), [a])
-    notes = throttle.coverage_notes(led.summary(1, 0, 50, 50))
+    notes = throttle.coverage_notes(led.summary(0, 50, 50))
     assert [n["code"] for n in notes] == ["answers_unverified"]
 
 
@@ -134,7 +134,7 @@ def test_rate_limited_wording_matches_the_platform_and_names_no_engine(tmp_path)
     a, b = _template(tmp_path, "a"), _template(tmp_path, "b")
     led = throttle.AnswerLedger()
     led.record(_round({"a": {429: 3}, "b": {200: 1}}, errors={b: 1}), [a, b])
-    notes = throttle.coverage_notes(led.summary(2, 2, 50, 2))
+    notes = throttle.coverage_notes(led.summary(2, 50, 2))
     assert [n["code"] for n in notes] == ["rate_limited_by_target", "checks_unanswered"]
     # Same sentence as the platform's webRateLimited coverage notice.
     assert notes[0]["message"].startswith(
@@ -151,8 +151,10 @@ class FakeEngine:
     """Answers each run from `plan`: one dict per run, {template id: [statuses]}; a finding is
     written for each id in `matches` on every answer it gets."""
 
-    def __init__(self, plan, matches=(), errors=None, clusters=None):
+    def __init__(self, plan, matches=(), errors=None, clusters=None, error_types=None, after=None):
         self.plan = list(plan)
+        self.error_types = error_types or {}
+        self.after = after
         # {"cluster-<hash>": [member ids]}: one request for all, filed under the cluster.
         self.clusters = clusters or {}
         self.matches = set(matches)
@@ -185,9 +187,12 @@ class FakeEngine:
         with open(cmd[cmd.index("-elog") + 1], "w") as fh:
             for tid, k in self.errors[n].items():
                 for _ in range(k):
-                    fh.write(json.dumps({"template": ids.get(tid, tid), "kind": "network-temporary-error"}) + "\n")
+                    fh.write(json.dumps({"template": ids.get(tid, tid), "type": self.error_types.get(tid, "http"),
+                                         "kind": "network-temporary-error"}) + "\n")
         with open(cmd[cmd.index("-jle") + 1], "w") as fh:
             fh.write("".join(json.dumps(x) + "\n" for x in lines))
+        if self.after:
+            self.after(cmd)
         return subprocess.CompletedProcess(cmd, 0, "", "")
 
 
@@ -402,3 +407,132 @@ def test_a_failed_shared_request_is_reported_unanswered(fake_scan):
     note = out["coverage_notes"][0]
     assert note["code"] == "checks_unanswered"
     assert "Up to 2 of 3 checks got no answer" in note["message"]
+
+
+# --- 1.3.18 review fixes --------------------------------------------------------------------
+
+def _ssl_template(tmp_path, tid):
+    p = tmp_path / "tpl" / f"{tid}.yaml"
+    p.parent.mkdir(exist_ok=True)
+    p.write_text(f"id: {tid}\n\ninfo:\n  name: {tid}\n\nssl:\n  - address: \"{{{{Host}}}}:{{{{Port}}}}\"\n")
+    return str(p)
+
+
+def test_template_protocol_is_read_from_the_template(tmp_path):
+    assert throttle.template_is_http(_template(tmp_path, "h")) is True
+    assert throttle.template_is_http(_ssl_template(tmp_path, "s")) is False
+
+
+def test_a_refused_tls_handshake_is_not_a_lost_answer(fake_scan, monkeypatch, tmp_path):
+    # A TLS 1.2+ site refuses the deprecated-TLS checks: that refusal is their answer.
+    ssl_paths = [_ssl_template(tmp_path, t) for t in ("deprecated-tls", "weak-cipher-suites")]
+    monkeypatch.setattr(WebEngineScanner, "_filter_get_only_templates",
+                        classmethod(lambda cls, t, root=None: [_template(tmp_path, x) for x in ("tech", "csp", "git")]
+                                    + ssl_paths))
+    engine = FakeEngine([{"tech": [200], "csp": [200], "git": [404]}],
+                        errors=[{"deprecated-tls": 1, "weak-cipher-suites": 1}],
+                        error_types={"deprecated-tls": "ssl", "weak-cipher-suites": "ssl"})
+    said = []
+    monkeypatch.setattr(WebEngineScanner, "_say", lambda self, t: said.append(t))
+    out, sleeps = fake_scan(engine)
+    assert len(engine.calls) == 1 and sleeps == [] and said == []
+    assert out["coverage_incomplete"] is False and out["coverage_notes"] == []
+    assert out["throttle"]["checks"] == 3
+
+
+def test_error_log_keeps_http_errors_only(tmp_path):
+    p = tmp_path / "e.jsonl"
+    p.write_text("\n".join(json.dumps(e) for e in (
+        {"template": "/t/a.yaml", "type": "http"}, {"template": "/t/s.yaml", "type": "ssl"},
+        {"template": "/t/n.yaml", "type": "network"}, {"template": "/t/b.yaml"})) + "\n")
+    assert throttle.read_error_log(str(p)) == {"/t/a.yaml": 1, "/t/b.yaml": 1}
+
+
+def test_an_engine_stop_that_fully_recovers_is_complete(tmp_path):
+    paths = [_template(tmp_path, f"t{i}") for i in range(40)]
+    led = throttle.AnswerLedger()
+    led.record(_round({"t0": {200: 1}}, errors={paths[1]: throttle.ENGINE_MAX_HOST_ERRORS}), paths)
+    led.record(_round({f"t{i}": {200: 1} for i in range(1, 40)}), paths[1:])
+    s = led.summary(1, 50, 25)
+    assert s["engine_stopped"] is False
+    assert throttle.coverage_notes(s) == []
+
+
+def test_a_503_limiter_is_decided_on_the_first_run(tmp_path):
+    paths = [_template(tmp_path, f"t{i}") for i in range(60)]
+    led = throttle.AnswerLedger()
+    led.record(_round({f"t{i}": {503 if i < 30 else 200: 1} for i in range(60)}), paths)
+    assert led.is_503_limiter()
+    # The re-runs leave 2 checks on 503: fewer than 10, but this target throttles with 503.
+    led.record(_round({f"t{i}": {503 if i < 2 else 200: 1} for i in range(30)}), paths[:30])
+    s = led.summary(1, 50, 25)
+    assert s["rate_limited"] is True
+    notes = throttle.coverage_notes(s)
+    assert notes[0]["code"] == "rate_limited_by_target"
+    assert "2 of 60 checks got no real answer" in notes[0]["message"]
+
+
+def test_a_match_on_a_429_page_is_dropped_even_without_a_real_answer(fake_scan):
+    engine = FakeEngine([{"tech": [429], "csp": [200], "git": [404]}, {"tech": [429]}, {"tech": [429]}],
+                        matches=("tech",))
+    out, _ = fake_scan(engine)
+    assert out["findings"] == []
+    assert out["coverage_incomplete"] is True
+
+
+def test_stored_answers_are_drained_and_deleted_while_the_engine_runs(tmp_path):
+    d = tmp_path / "resp" / "http"
+    d.mkdir(parents=True)
+    old = d / "a.txt"
+    old.write_text(_dump("check-a", "https://example.com/", 429, "Retry-After: 4\r\n"))
+    os.utime(old, (1, 1))
+    fresh = d / "b.txt"
+    fresh.write_text(_dump("check-b", "https://example.com/b", 200))
+    drain = throttle.AnswerDrain(str(tmp_path / "resp"))
+    drain.drain(min_age=throttle.AnswerDrain.MIN_AGE)
+    assert not old.exists() and fresh.exists()
+    assert drain.peak_bytes > 0
+    got = drain.finish()
+    assert not fresh.exists()
+    assert got == {"by_id": {"check-a": {429: 1}, "check-b": {200: 1}}, "retry_after": 4}
+
+
+def test_sigterm_during_a_scan_removes_the_stored_answers(fake_scan):
+    seen = []
+
+    def killed(cmd):
+        seen.append(cmd[cmd.index("-store-resp-dir") + 1])
+        raise SystemExit(143)
+
+    engine = FakeEngine([{"tech": [200], "csp": [200], "git": [404]}], after=killed)
+    with pytest.raises(SystemExit):
+        fake_scan(engine)
+    assert seen and not os.path.exists(seen[0])
+
+
+def test_sigterm_handler_is_restored_after_the_scan(fake_scan):
+    import signal
+    before = signal.getsignal(signal.SIGTERM)
+    fake_scan(FakeEngine([{"tech": [200], "csp": [200], "git": [404]}]))
+    assert signal.getsignal(signal.SIGTERM) == before
+
+
+def test_default_rate_is_20_and_can_be_raised_to_50():
+    import re
+    import sys
+    env = dict(os.environ, NARVY_TELEMETRY="0", COLUMNS="200")
+    r = subprocess.run([sys.executable, "-c", "from narvy.main import cli; cli()", "web-scan", "--help"],
+                       capture_output=True, text=True, env=env, timeout=120)
+    text = " ".join(re.sub(r"\x1b\[[0-9;]*m", "", r.stdout).split())
+    assert "default 20, max 50" in text
+    assert cli_main.WEB_DEFAULT_RATE_LIMIT == 20 and cli_main.WEB_MAX_RATE_LIMIT == 50
+    assert web_scanner.DEFAULT_RATE_LIMIT == 20
+
+
+def test_dropped_answers_are_not_called_throttling(fake_scan, monkeypatch):
+    said = []
+    monkeypatch.setattr(WebEngineScanner, "_say", lambda self, t: said.append(t))
+    engine = FakeEngine([{"tech": [200], "csp": [200]}, {"git": [404]}], errors=[{"git": 1}, {}])
+    out, _ = fake_scan(engine)
+    assert said[0].startswith("The target dropped part of the scan: running 1 check again")
+    assert out["throttle_note"].startswith("The target dropped part of the scan; the check involved")
