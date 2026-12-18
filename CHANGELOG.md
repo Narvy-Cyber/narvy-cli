@@ -4,6 +4,14 @@ All notable changes to this project are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.3.20] - 2026-12-18
+
+### Fixed
+
+- "Component is Exported without Permission" now names the component (`Exported receiver: "com.example.SyncReceiver"`). A receiver whose intent filters list only broadcasts that Android itself sends (boot completed, package removed, app widget update and similar) is no longer reported: it has to be exported and no other app can trigger it. The platform already applied this rule.
+- "PendingIntent without FLAG_IMMUTABLE" no longer fires inside a compatibility wrapper that adds FLAG_IMMUTABLE on Android 12+ and forwards the caller's flags unchanged only below Android 12 or when the caller asked for FLAG_MUTABLE. This is recognised in source and in decompiled code.
+- iOS Info.plist findings (App Transport Security, URL schemes) point at the line of the key in an XML plist instead of line 1. Binary plists still report line 1.
+
 ## [1.3.19] - 2026-12-18
 
 ### Fixed

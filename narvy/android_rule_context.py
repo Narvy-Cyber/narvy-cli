@@ -20,6 +20,85 @@ _LAUNCHER_CATEGORIES = (
 )
 
 
+# Broadcast actions only the OS can send (same list as the platform's receiver
+# check): a receiver whose filters declare only these MUST be exported and is
+# not reachable by another app.
+_PROTECTED_BROADCAST_PREFIXES = (
+    "android.media.tv.action.",
+    "android.media.tv.ACTION_",
+    "com.google.android.gms.",
+)
+_PROTECTED_BROADCAST_ACTIONS = frozenset([
+    "android.intent.action.BOOT_COMPLETED",
+    "android.intent.action.LOCKED_BOOT_COMPLETED",
+    "android.intent.action.MEDIA_BUTTON",
+    "android.media.AUDIO_BECOMING_NOISY",
+    "android.app.action.ENTER_KNOX_DESKTOP_MODE",
+    "android.app.action.EXIT_KNOX_DESKTOP_MODE",
+    "com.samsung.android.action.ENTER_KNOX_DESKTOP_MODE",
+    "com.samsung.android.action.EXIT_KNOX_DESKTOP_MODE",
+    "android.intent.action.MY_PACKAGE_REPLACED",
+    "android.intent.action.MY_PACKAGE_SUSPENDED",
+    "android.intent.action.MY_PACKAGE_UNSUSPENDED",
+    "android.intent.action.PACKAGE_ADDED",
+    "android.intent.action.PACKAGE_REPLACED",
+    "android.intent.action.PACKAGE_REMOVED",
+    "android.intent.action.PACKAGE_FULLY_REMOVED",
+    "android.intent.action.PACKAGE_CHANGED",
+    "android.intent.action.PACKAGE_DATA_CLEARED",
+    "android.intent.action.PACKAGE_RESTARTED",
+    "android.intent.action.PACKAGE_FIRST_LAUNCH",
+    "android.intent.action.PACKAGES_SUSPENDED",
+    "android.intent.action.EXTERNAL_APPLICATIONS_AVAILABLE",
+    "android.accounts.LOGIN_ACCOUNTS_CHANGED",
+    "android.accounts.action.ACCOUNT_REMOVED",
+    "android.intent.action.TIME_SET",
+    "android.intent.action.TIMEZONE_CHANGED",
+    "android.intent.action.DATE_CHANGED",
+    "android.intent.action.LOCALE_CHANGED",
+    "android.intent.action.BATTERY_LOW",
+    "android.intent.action.BATTERY_OKAY",
+    "android.intent.action.BATTERY_CHANGED",
+    "android.intent.action.POWER_CONNECTED",
+    "android.intent.action.ACTION_POWER_CONNECTED",
+    "android.intent.action.ACTION_POWER_DISCONNECTED",
+    "android.intent.action.POWER_DISCONNECTED",
+    "android.intent.action.DEVICE_STORAGE_LOW",
+    "android.intent.action.DEVICE_STORAGE_OK",
+    "android.net.conn.CONNECTIVITY_CHANGE",
+    "android.intent.action.AIRPLANE_MODE",
+    "android.intent.action.SCREEN_ON",
+    "android.intent.action.SCREEN_OFF",
+    "android.intent.action.USER_PRESENT",
+    "android.intent.action.MEDIA_MOUNTED",
+    "android.intent.action.MEDIA_UNMOUNTED",
+    "android.intent.action.MEDIA_EJECT",
+    "android.intent.action.MEDIA_REMOVED",
+    "android.intent.action.MEDIA_BAD_REMOVAL",
+    "android.intent.action.ACTION_SHUTDOWN",
+    "android.app.action.DEVICE_ADMIN_ENABLED",
+    "android.app.action.DEVICE_ADMIN_DISABLED",
+    "android.bluetooth.adapter.action.STATE_CHANGED",
+    "android.net.wifi.WIFI_STATE_CHANGED",
+    "android.net.wifi.STATE_CHANGE",
+    "android.location.PROVIDERS_CHANGED",
+    "android.intent.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED",
+    "android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED",
+    "android.appwidget.action.APPWIDGET_UPDATE",
+    "android.appwidget.action.APPWIDGET_ENABLED",
+    "android.appwidget.action.APPWIDGET_DISABLED",
+    "android.appwidget.action.APPWIDGET_DELETED",
+])
+_ACTION_NAME_RE = re.compile(r'<action\b[^>]*?android:name\s*=\s*"([^"]+)"')
+_COMPONENT_NAME_RE = re.compile(r'android:name\s*=\s*"([^"]+)"')
+_COMPONENT_KIND_RE = re.compile(r"<(activity|service|receiver|provider)\b")
+
+
+def _is_protected_action(action: str) -> bool:
+    return (action in _PROTECTED_BROADCAST_ACTIONS
+            or any(action.startswith(p) for p in _PROTECTED_BROADCAST_PREFIXES))
+
+
 def _balanced_span(content: str, open_index: int, limit: int,
                    opener: str = "(", closer: str = ")") -> Optional[str]:
     """Text between `open_index` and its matching closer, or None if unclosed."""
@@ -71,6 +150,13 @@ def _pending_intent_gate(content: str, match: "re.Match",
     for flag_arg in candidates:
         if not flag_arg:
             continue
+        # `flags | 67108864` (decompiled FLAG_IMMUTABLE OR'ed onto a variable).
+        literals = [int(t) for t in re.findall(r"(?<![\w.])-?\d+(?![\w.])", flag_arg)]
+        if "|" in flag_arg and any(v & _FLAG_IMMUTABLE for v in literals):
+            return None
+        if re.fullmatch(r"[A-Za-z_]\w*", flag_arg) and _is_guarded_passthrough(
+                content, match.start(), flag_arg):
+            return None
         if re.fullmatch(r"-?\d+", flag_arg):
             value = int(flag_arg)
             if value & _FLAG_IMMUTABLE:
@@ -83,6 +169,32 @@ def _pending_intent_gate(content: str, match: "re.Match",
         if "FLAG_MUTABLE" in flag_arg:
             return _mark_explicit_mutable(finding)
     return finding
+
+
+_SDK_S_CHECK_RE = re.compile(
+    r"SDK_INT\s*(?:<|<=|>=|>)\s*(?:30|31|Build\.VERSION_CODES\.S|VERSION_CODES\.S)\b")
+
+
+def _is_guarded_passthrough(content: str, call_start: int, flag_var: str) -> bool:
+    """A compat wrapper forwarding the caller's own flags unchanged only below
+    Android 12 or when the caller already asked for FLAG_MUTABLE.
+
+    Recognised in source and in decompiled form (the branches may be inverted):
+    an SDK check against Android 12, a test of the FLAG_MUTABLE bit of the same
+    variable, and a sibling call adding FLAG_IMMUTABLE to that variable. The
+    mutability decision belongs to the caller; every other path is immutable.
+    """
+    window = content[max(0, call_start - 400):call_start + 400]
+    if not _SDK_S_CHECK_RE.search(window):
+        return False
+    var = re.escape(flag_var)
+    mutable = r"(?:PendingIntent\.)?(?:FLAG_MUTABLE|33554432)"
+    mutable_test = re.search(
+        rf"\(\s*(?:{var}\s*&\s*{mutable}|{mutable}\s*&\s*{var})\s*\)\s*[!=]=\s*0",
+        window)
+    immutable_path = re.search(
+        rf"\b{var}\s*\|\s*(?:PendingIntent\.)?(?:FLAG_IMMUTABLE|67108864)\b", window)
+    return bool(mutable_test and immutable_path)
 
 
 def _mark_explicit_mutable(finding: Dict[str, Any]) -> Dict[str, Any]:
@@ -128,7 +240,25 @@ def _exported_component_gate(content: str, match: "re.Match",
     element = _component_element(content, match.start())
     if any(cat in element for cat in _LAUNCHER_CATEGORIES):
         return None
-    return finding
+    kind_m = _COMPONENT_KIND_RE.match(element)
+    kind = kind_m.group(1) if kind_m else "component"
+    open_tag = element.split(">", 1)[0]
+    name_m = _COMPONENT_NAME_RE.search(open_tag)
+    actions = _ACTION_NAME_RE.findall(element)
+    # A receiver that only listens to OS-sent broadcasts must be exported and
+    # cannot be triggered by another app (same rule as the platform).
+    if kind == "receiver" and actions and all(_is_protected_action(a) for a in actions):
+        return None
+    if not name_m:
+        return finding
+    out = dict(finding)
+    out["details"] = dict(finding.get("details") or {})
+    out["details"]["description"] = (
+        f'Exported {kind}: "{name_m.group(1)}". '
+        + (out["details"].get("description") or "")
+    )
+    out["location_symbol"] = name_m.group(1)
+    return out
 
 
 # Firebase resource keys are identifiers, not secrets, per Google

@@ -141,14 +141,14 @@ def _check_ats(ats: Dict[str, Any], rel_path: str) -> List[Dict[str, Any]]:
             if not isinstance(config, dict):
                 continue
             if config.get("NSExceptionAllowsInsecureHTTPLoads"):
-                findings.append(_make_finding(
+                findings.append(dict(_make_finding(
                     "IOS-PLIST-ATS-003", rel_path, 1,
-                    extra_desc=f' Domain: "{domain}".'))
+                    extra_desc=f' Domain: "{domain}".'), _domain=domain))
             if config.get("NSExceptionMinimumTLSVersion") in _WEAK_TLS_VERSIONS:
                 tls = config.get("NSExceptionMinimumTLSVersion")
-                findings.append(_make_finding(
+                findings.append(dict(_make_finding(
                     "IOS-PLIST-ATS-004", rel_path, 1,
-                    extra_desc=f' Domain: "{domain}", version: {tls}.'))
+                    extra_desc=f' Domain: "{domain}", version: {tls}.'), _domain=domain))
     return findings
 
 
@@ -216,6 +216,67 @@ def _make_finding(rule_id: str, file_path: str, line: int,
     }
 
 
+def _key_line(lines: List[str], needle: str, start: int = 0) -> Optional[int]:
+    """1-based line of the first line at or after `start` (0-based) containing needle."""
+    for i in range(max(start, 0), len(lines)):
+        if needle in lines[i]:
+            return i + 1
+    return None
+
+
+def _domain_line(lines: List[str], domain: str, sub_key: str) -> Optional[int]:
+    """Line of `sub_key` inside the NSExceptionDomains entry of `domain` (else the domain key)."""
+    dom = _key_line(lines, f"<key>{domain}</key>")
+    if dom is None:
+        return None
+    # The sub-key sits inside this domain's <dict>; accept it only before the dict closes.
+    depth = 0
+    for i in range(dom, len(lines)):
+        text = lines[i]
+        depth += text.count("<dict>") - text.count("</dict>")
+        if f"<key>{sub_key}</key>" in text:
+            return i + 1
+        if depth <= 0 and i > dom:
+            break
+    return dom
+
+
+def _locate_plist_lines(findings: List[Dict[str, Any]], plist_path: str) -> None:
+    """Replace the placeholder line 1 with the real line of the key in an XML plist.
+
+    Binary plists (or keys not found as text) keep line 1.
+    """
+    try:
+        with open(plist_path, "rb") as f:
+            raw = f.read()
+    except OSError:
+        return
+    if raw.startswith(b"bplist"):
+        return
+    lines = raw.decode("utf-8", "replace").splitlines()
+    for f in findings:
+        rid = f.get("rule_id", "")
+        desc = (f.get("details") or {}).get("description", "")
+        line = None
+        if rid == "IOS-PLIST-ATS-001":
+            line = _key_line(lines, "<key>NSAllowsArbitraryLoads</key>")
+        elif rid == "IOS-PLIST-ATS-002":
+            line = _key_line(lines, "<key>NSAllowsArbitraryLoadsInWebContent</key>")
+        elif rid in ("IOS-PLIST-ATS-003", "IOS-PLIST-ATS-004"):
+            dom = f.get("_domain")
+            sub = ("NSExceptionAllowsInsecureHTTPLoads" if rid == "IOS-PLIST-ATS-003"
+                   else "NSExceptionMinimumTLSVersion")
+            if dom:
+                line = _domain_line(lines, dom, sub)
+        elif rid.startswith("IOS-PLIST-URL-"):
+            line = (_key_line(lines, "<key>CFBundleURLSchemes</key>")
+                    or _key_line(lines, "<key>CFBundleURLTypes</key>"))
+        if line:
+            f["line"] = line
+    for f in findings:
+        f.pop("_domain", None)
+
+
 def analyze_plist_and_entitlements(source_dir: str) -> Tuple[List[Dict[str, Any]], List[str], int]:
     """Scan every non-vendored Info.plist. Returns (findings, notes, count)."""
     findings: List[Dict[str, Any]] = []
@@ -239,10 +300,12 @@ def analyze_plist_and_entitlements(source_dir: str) -> Tuple[List[Dict[str, Any]
         if plist_content is None:
             continue
 
-        findings.extend(_check_ats(plist_content.get("NSAppTransportSecurity", {}) or {}, rel_plist))
+        plist_findings = _check_ats(plist_content.get("NSAppTransportSecurity", {}) or {}, rel_plist)
 
         entitlements_path = _find_entitlements_for(plist_path, source_dir, entitlements_files)
         entitlements = _load_plist(entitlements_path) if entitlements_path else None
-        findings.extend(_check_url_schemes_and_universal_links(plist_content, rel_plist, entitlements))
+        plist_findings.extend(_check_url_schemes_and_universal_links(plist_content, rel_plist, entitlements))
+        _locate_plist_lines(plist_findings, plist_path)
+        findings.extend(plist_findings)
 
     return findings, notes, len(info_plists)
