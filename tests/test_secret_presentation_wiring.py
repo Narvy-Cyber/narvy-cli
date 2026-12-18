@@ -38,7 +38,7 @@ _PINNED_HOSTED = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtu
                               "secret_presentation.py")
 SAAS_MAIN = (os.path.join(os.environ["NARVY_HOSTED_ENGINE_DIR"], "src", "sast_shared", "secret_presentation.py")
              if os.environ.get("NARVY_HOSTED_ENGINE_DIR") else _PINNED_HOSTED)
-PINNED_HOSTED_SHA256 = "0c7d4c1602021f301a787d9dfc4689303c62f609f6ae8ed2c1e5de24f6964c8a"
+PINNED_HOSTED_SHA256 = "c8a80d6c2af9665b2ff1831c0ea240eafaddfa22f8fdbd800f1c517de5efe051"
 
 
 def _sha(path):

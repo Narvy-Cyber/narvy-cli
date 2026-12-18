@@ -430,6 +430,85 @@ def _value_maskable(raw: str) -> bool:
 
 _PEM_MARK_RE = re.compile(r"-----|PRIVATE KEY|BEGIN [A-Z]")
 
+# A connection string (`Server=db;User Id=sa;Password=...;`): `name=value`
+# pairs joined by ';', a name may hold spaces. Its credential parts are
+# values of their own: the whole string (spaces in it) is not a token the
+# document sweep or the twin search can hunt, the password alone is.
+_CONN_PAIR_RE = re.compile(r"[ \t]*[A-Za-z][A-Za-z0-9 _.\-]{0,40}=(?:'[^'\r\n]*'|\"[^\"\r\n]*\"|[^\"'`<>\r\n]*)")
+_CONN_HEAD_RE = re.compile(r"(?<![A-Za-z0-9_.\-])[A-Za-z][A-Za-z0-9 _.\-]{0,40}=(?:'[^'\r\n]*'|\"[^\"\r\n]*\"|[^\"'`<>\r\n]*)\Z")
+_CONN_LINE_MAX = 65536
+
+
+def _conn_runs(s: str) -> Iterable[str]:
+    """Each connection-string run of ``s``: two or more `name=value` pairs
+    joined by ';' on one line (the first may follow other text: "uses
+    Server=db;..."). Linear: the line is split on ';', never backtracked."""
+    for line in s.splitlines():
+        if line.count(";") < 1 or "=" not in line or len(line) > _CONN_LINE_MAX:
+            continue
+        segs = line.split(";")
+        run: List[str] = []
+        for seg in segs + [None]:
+            if run and seg is not None and _CONN_PAIR_RE.fullmatch(seg):
+                run.append(seg)
+                continue
+            if len(run) >= 2:
+                text = ";".join(run)
+                yield text + ";" if seg is not None else text
+            head = _conn_head(seg) if seg is not None else None
+            run = [head] if head else []
+
+
+def _conn_head(seg: str) -> Optional[str]:
+    """The `name=value` pair a segment ends with (its last 160 characters
+    at most: bounded work on a long line)."""
+    m = _CONN_HEAD_RE.search(seg[-160:])
+    return m.group(0) if m else None
+
+
+def _is_conn_str(v: str) -> bool:
+    if ";" not in v or "\n" in v or "\r" in v or len(v) > _CONN_LINE_MAX:
+        return False
+    segs = v.split(";")
+    if segs and segs[-1] == "":
+        segs = segs[:-1]
+    return len(segs) >= 2 and _conn_head(segs[0]) == segs[0] \
+        and all(_CONN_PAIR_RE.fullmatch(x) for x in segs[1:])
+
+
+_CONN_CRED_RE = re.compile(
+    r"(?i)(?:^|;)[ \t]*(?:password|pwd|passwd|pass|account[ _]?key|shared[ _]?access[ _]?key|"
+    r"shared[ _]?secret|client[ _]?secret|secret|access[ _]?key|api[ _]?key|token|sas[ _]?token)"
+    r"[ \t]*=[ \t]*(?P<v>'[^']*'|\"[^\"]*\"|[^;]*)")
+
+
+# The same in a JSON document a detector reported whole (a service-account
+# key file: "private_key_id": "...").
+_JSON_CRED_RE = re.compile(
+    r"(?i)\"(?:[a-z_]*(?:password|passwd|secret|token|api_?key|access_?key|private_?key_id|"
+    r"client_?secret|account_?key)[a-z_]*)\"[ \t]*:[ \t]*\"(?P<v>[^\"\\\r\n]{4,4096})\"")
+
+
+@functools.lru_cache(maxsize=4096)
+def _conn_secrets_cached(v: str) -> Tuple[str, ...]:
+    out = []
+    rxs = (_CONN_CRED_RE,) + ((_JSON_CRED_RE,) if '"' in v else ())
+    for m in (m for rx in rxs for m in rx.finditer(v)):
+        c = m.group("v").strip()
+        if len(c) >= 2 and c[0] == c[-1] and c[0] in "'\"":
+            c = c[1:-1]
+        if len(c) >= 4 and not _is_masked(c) and not _is_pw_placeholder(c) and _plausible_value(c):
+            out.append(c)
+    return tuple(out)
+
+
+def _conn_secrets(v: str) -> List[str]:
+    """The credential values of a connection string (Password=, Pwd=,
+    AccountKey=, SharedAccessKey=...). Empty for anything else."""
+    if not isinstance(v, str) or len(v) > 16384 or not ((";" in v and "=" in v) or ('"' in v and ":" in v)):
+        return []
+    return list(_conn_secrets_cached(v))
+
 
 def mask_text(text: str, raw_values: Iterable[str] = (), fragments: bool = True) -> str:
     """Mask every provider-format / PEM / JWT / URI-password / bearer token
@@ -439,6 +518,11 @@ def mask_text(text: str, raw_values: Iterable[str] = (), fragments: bool = True)
     if not text or not isinstance(text, str):
         return text
     raw_values = [r for r in raw_values if r and _value_maskable(r)]
+    # A connection string's credential parts: a weak one ("admin",
+    # "enabled") only where fragments are hunted (a secret finding, the
+    # finding's own text), never in every field of the document.
+    raw_values += [c for r in raw_values for c in _conn_secrets(r)
+                   if c not in raw_values and (fragments or _strong_value(c))]
     if not raw_values and not _QUICK_RE.search(text):
         return text
     out = _mask_formats(text)
@@ -1987,9 +2071,12 @@ def _raw_values(f: Dict[str, Any], fallback: bool = True,
 
 # A mask this module (or a validator using mask_value) wrote: 4 + fill + 4
 # for a value of 20+ characters, 2 + fill + 2 for 8 to 19.
-_MASK44_RE = re.compile(r"([^\s\"'`=:<>(){}\[\],;•]{4})" + MASK_FILL + r"([^\s\"'`<>(){}\[\],;•]{4})")
-_MASK22_RE = re.compile(r"(?:^|(?<=[\s\"'`=:(\[,]))([^\s\"'`=:<>(){}\[\],;•]{2})" + MASK_FILL
-                        + r"([^\s\"'`<>(){}\[\],;•]{2})(?=$|[\s\"'`,;.)\]}])")
+# A password may start or end with any punctuation ("Pa$$w0rd!;",
+# "Xk9$pL2#q)", "Qw7;...;Ik2"): the shown characters are any but a quote,
+# a space or '=' / ':' before the value.
+_MASK44_RE = re.compile(r"([^\s\"'`=:<>•]{4})" + MASK_FILL + r"([^\s\"'`<>•]{4})")
+_MASK22_RE = re.compile(r"(?:^|(?<=[\s\"'`=:(\[,]))([^\s\"'`=:<>•]{2})" + MASK_FILL
+                        + r"([^\s\"'`<>•]{2})(?=$|[\s\"'`,;.)\]}])")
 _TOKEN_RE = re.compile(r"[^\s\"'`<>]+")
 _TOKEN_EDGE = "()[]{},;:="
 
@@ -2044,21 +2131,85 @@ def _twin_values(f: Dict[str, Any], sha_out: Optional[List[str]] = None) -> Tupl
                     if rest.endswith(e) and len(rest) - len(e) >= _MIN_TRUNC_PREFIX:
                         heads.append(rest[: -len(e)])
             if pairs22:
-                core = tok.strip(_TOKEN_EDGE)
-                if 8 <= len(core) <= 19 and "/" not in core:
-                    for pre, suf in pairs22:
-                        if core.startswith(pre) and core.endswith(suf):
-                            whole.append(core)
+                for core in dict.fromkeys((tok, tok.strip(_TOKEN_EDGE), tok.rstrip(".,;:)"))):
+                    if 8 <= len(core) <= 19 and "/" not in core:
+                        for pre, suf in pairs22:
+                            if core.startswith(pre) and core.endswith(suf):
+                                whole.append(core)
             if target:
-                for cand in {tok, tok.strip(_TOKEN_EDGE), tok.rstrip(".,;:)")}:
+                for cand in _sha_cands(tok):
                     if len(cand) >= 4 and secret_sha256(cand) == target:
                         whole.append(cand)
                         if sha_out is not None:
                             sha_out.append(cand)
                         break
-    out_w = [v for v in dict.fromkeys(whole) if _plausible_value(v)]
-    out_h = [v for v in dict.fromkeys(heads) if _plausible_value(v) and v not in out_w]
+        if ";" in s and "=" in s:
+            _conn_twins(s, pairs44, target, whole, sha_out)
+    sure = set(sha_out or ()) | {v for v in whole if target and secret_sha256(v) == target}
+    out_w = [v for v in dict.fromkeys(whole) if _plausible_value(v) and (v in sure or _value_shaped(v))]
+    out_h = [v for v in dict.fromkeys(heads) if _plausible_value(v) and _value_shaped(v) and v not in out_w]
     return out_w, out_h
+
+
+def _sha_cands(tok: str) -> set:
+    """A token's candidates for a secret_sha256 match: as is, edges
+    stripped, and the right side of a glued `name=value` / `name:value`."""
+    out = {tok, tok.strip(_TOKEN_EDGE), tok.rstrip(".,;:)")}
+    for sep in ("=", ":"):
+        if sep in tok:
+            right = tok.split(sep, 1)[1]
+            out.update((right, right.strip(_TOKEN_EDGE), right.rstrip(".,;:)")))
+    return out
+
+
+def _conn_twins(s: str, pairs44: Any, target: Optional[str], whole: List[str],
+                sha_out: Optional[List[str]]) -> None:
+    """Clear twins that hold spaces: a connection string (`User Id=sa;
+    Password=...`) is no single token. Same 4 + 4 / secret_sha256 rules,
+    over each connection-string run of `s`."""
+    for run in _conn_runs(s):
+        for pre, suf in pairs44:
+            i = run.find(pre)
+            if i < 0:
+                continue
+            rest = run[i:]
+            j = rest.rfind(suf)
+            if j >= 8 and any(c.isspace() for c in rest[: j + 4]):
+                whole.append(rest[: j + 4])
+        if target:
+            first = run.split(";", 1)[0]
+            starts = [0] + [k + 1 for k, c in enumerate(first) if c in " =:"]
+            for a in starts[:32]:
+                for cand in {run[a:], run[a:].rstrip(";"), run[a:].rstrip()}:
+                    if len(cand) >= 4 and secret_sha256(cand) == target:
+                        whole.append(cand)
+                        if sha_out is not None:
+                            sha_out.append(cand)
+
+
+# Code, never a key / token / password a masked twin stands for. Once,
+# the 4 + 4 characters around the mask of a
+# cookie in the request matched inside a minified script of the response,
+# the whole stretch of code between them became a "value", and its
+# 8-character pieces were masked in every field: "Public Swagger API was
+# ••••••••." (detected), "(•••••••• webpack" (function). A call, a block, a
+# comparison, or a list of bare names (`a,b,c=`: a declaration) in a long
+# stretch is code. ';' and ',' alone are not: connection strings
+# (`AccountName=x;AccountKey=...`), Redis options (`host:6380,password=...`)
+# and passwords hold them. A short value may hold anything.
+_CODE_CHARS_RE = re.compile(r"[(){}\[\]]|==+(?=[\w$\"'!])|&&|\|\|")  # '==' then an operand: base64 padding is no code
+_CODE_DECL_RE = re.compile(r",[A-Za-z_$][\w$]*,[A-Za-z_$][\w$]*[,=]")
+_CODE_MIN_LEN = 48
+
+
+def _value_shaped(v: str) -> bool:
+    """A twin / clear value that can be a secret: no whitespace (but in a
+    connection string), and no code structure when it is long."""
+    if not v:
+        return False
+    if any(c.isspace() for c in v) and not _is_conn_str(v):
+        return False
+    return len(v) < _CODE_MIN_LEN or not (_CODE_CHARS_RE.search(v) or _CODE_DECL_RE.search(v))
 
 
 def _mask_heads(obj: Any, heads: List[str]) -> Any:
@@ -2645,8 +2796,16 @@ def _feed(sink: Optional[List[str]], weak_sink: Optional[List[str]], anchored: L
         return
     sink.extend(v for v in anchored if not _is_masked(v))
     sink.extend(v for v in twins if v not in by_sha)
-    sink.extend(v for v in by_sha if _random_looking(v))
-    (weak_sink if weak_sink is not None else sink).extend(v for v in by_sha if not _random_looking(v))
+    sink.extend(v for v in by_sha if _sure_value(v))
+    (weak_sink if weak_sink is not None else sink).extend(v for v in by_sha if not _sure_value(v))
+
+
+def _sure_value(v: str) -> bool:
+    """An exact secret_sha256 / mask-edge match that can never be a word an
+    older version guessed: random-looking, or letters, digits and a symbol
+    (`Pa$$w0rd!;`). Hunted everywhere in the document."""
+    return _random_looking(v) or (len(v) >= 8 and any(c.isdigit() for c in v)
+                                  and any(c.isalpha() for c in v) and bool(re.search(r"[^\w.\-]", v)))
 
 
 _TITLE_KEYS = frozenset({"title", "title_fr", "name"})
@@ -3164,7 +3323,7 @@ def clear_values_in_text(text: str, shas: Iterable[str], pairs: Iterable[Tuple[s
         tok = m.group(0)
         if MASK_FILL in tok or len(tok) < 4:
             continue
-        cands = {tok, tok.strip(_TOKEN_EDGE), tok.rstrip(".,;:)")}
+        cands = _sha_cands(tok)
         if shas:
             for c in cands:
                 if secret_sha256(c) in shas:
@@ -3181,7 +3340,14 @@ def clear_values_in_text(text: str, shas: Iterable[str], pairs: Iterable[Tuple[s
                 for e in _ELLIPSES:
                     if rest.endswith(e) and len(rest) - len(e) >= _MIN_TRUNC_PREFIX:
                         out.append(rest[: -len(e)])
-    return [v for v in dict.fromkeys(out) if _plausible_value(v)]
+    if ";" in text and "=" in text:
+        _conn_twins(text, pairs, None, out, None)
+        for sha in shas:
+            _conn_twins(text, (), sha, out, None)
+    # An exact secret_sha256 match is the value whatever its shape; a mask-edge
+    # match must look like one (never a stretch of code).
+    return [v for v in dict.fromkeys(out)
+            if _plausible_value(v) and (secret_sha256(v) in shas or _value_shaped(v))]
 
 
 def mask_secrets_tree(node: Any, raw_values: Iterable[str] = ()) -> Any:
@@ -3264,12 +3430,15 @@ def present_result(result: Any, move_public: bool = False) -> int:
             for leaf in leaves:
                 # sha / mask matches across the document: secret findings only
                 weak_found.extend(clear_values_in_text(leaf, shas, pairs))
+        # A connection string holds spaces: its credential parts are hunted.
+        found.extend(c for v in found for c in _conn_secrets(v))
+        weak_found.extend(c for v in weak_found for c in _conn_secrets(v))
         ok = {v for v in found if _sweep_raw_ok(v)}
         strong = sorted({v for v in ok if _strong_value(v)}, key=len, reverse=True)
         # A secret_sha256 / mask-edge match that looks generated (both cases
         # and digits, 16+) is certain: hunted everywhere. A word-like one may
         # name an older version's guess: secret findings only.
-        sure = {v for v in weak_found if _sweep_raw_ok(v) and _random_looking(v)}
+        sure = {v for v in weak_found if _sweep_raw_ok(v) and _sure_value(v)}
         strong = sorted(set(strong) | sure, key=len, reverse=True)
         weak = sorted(({v for v in weak_found if _sweep_raw_ok(v)} | ok) - set(strong),
                       key=len, reverse=True)

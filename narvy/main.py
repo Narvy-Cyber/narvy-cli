@@ -861,14 +861,14 @@ def _uncovered_surface_notes(target_path: str, scan_mode: str, app_plan=None) ->
                 "in this repo but was NOT scanned - only the web/backend source surface was. Scan "
                 "each native module or the android/ shell separately with `narvy scan <path>`."
             )
-    # C/C++ has no analyzer in any scan mode (web, Android JNI, iOS). Without this
+    # The CLI has no C/C++ rules in any scan mode (web, Android JNI, iOS). Without this
     # note a C/C++-heavy repo with one Python helper script reports "clean".
     if _has_product_code(target_path, scan_mode, "C/C++", _C_CPP_CODE_EXTS, skip=_C_SKIP_DIRS,
                          stub_bytes=_C_STUB_MAX_BYTES):
         notes.append(
-            "C/C++ source files (.c/.cpp/.cc) are present but were NOT analyzed - "
-            "Narvy has no C/C++ rules. Memory-safety and injection issues in that "
-            "code are not covered by this scan; use a dedicated C/C++ analyzer for it."
+            "C/C++ source files (.c/.cpp/.cc) are present but were NOT analyzed by "
+            "this local scan (the CLI has no C/C++ rules). Upload the source ZIP to the "
+            "Narvy platform to have them read by its C/C++ rules (limited coverage)."
         )
     return notes
 

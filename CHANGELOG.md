@@ -4,6 +4,13 @@ All notable changes to this project are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.3.19] - 2026-12-18
+
+### Fixed
+
+- Secret masking: a connection string written with spaces (`User Id=...; Password=...`) and a short password holding punctuation (`Pa$$w0rd!;`) are now masked everywhere they appear in a report, including copies quoted in other findings. A weak credential pulled from a connection string (`Password=admin`) is masked only inside the secret finding, so ordinary words elsewhere stay readable. A long stretch of minified code is never taken for a masked value's clear copy.
+- The note printed when C/C++ files are present now says what is true: this local scan does not analyse them, and the Narvy platform reads them with its C/C++ rules when the source ZIP is uploaded there.
+
 ## [1.3.18] - 2026-12-18
 
 ### Changed
