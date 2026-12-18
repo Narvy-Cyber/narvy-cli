@@ -44,7 +44,9 @@ narvy doctor                          # check this machine
   Packagist, crates.io, NuGet, Swift and Pub packages.
 - **Store readiness** (`store-check`): Google Play and App Store upload
   requirements, offline.
-- **Live websites** (`web-scan`): passive by default.
+- **Live websites** (`web-scan`): passive by default, 20 requests per second
+  (`--rate-limit`, up to 50). Checks the site throttles are run again more
+  slowly; what still gets no answer is reported as incomplete coverage.
   Local or private target you own: `SSRF_GUARD_ALLOW_HOSTS=127.0.0.1:8080 narvy web-scan http://127.0.0.1:8080/` (host:port, comma-separated).
 - **Cloud accounts** (`cloud-scan`): AWS and GCP, with your own credentials.
 - **Servers** (`host-audit`): over SSH.

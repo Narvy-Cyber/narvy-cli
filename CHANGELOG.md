@@ -4,11 +4,18 @@ All notable changes to this project are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [1.3.18] - 2026-12-18
+
+### Changed
+
+- `web-scan` sends 20 requests per second by default instead of 50. Many sites throttle a client above about 20 req/s; at 50, a scan of such a site lost part of its checks. `--rate-limit` still sets any rate up to 50.
 
 ### Fixed
 
-- `web-scan` no longer loses findings silently on a target that rate-limits it. The web engine counted an HTTP 429 as an answer and a timed-out request as "no match", so two identical scans of the same site could give different findings while both claimed full coverage. Every answer and every failed request is now checked: the checks that got HTTP 429/503 or no answer are run again (up to twice, after the target's `Retry-After`, at 80% of the rate the target really answered at, never more than half the previous rate), and a finding matched on a throttle page is replaced by the real answer. Checks that still get no real answer are reported: the text report prints `WARNING: Incomplete coverage: the target rate-limited the scanner (N HTTP 429/503 responses), so coverage is reduced.` (the platform's wording), the JSON output sets `coverage_incomplete` and lists `coverage_notes`, the SARIF run carries `coverage: partial`, and `--fail-on` exits 2 instead of 0 when nothing reached the threshold.
+- `web-scan` no longer loses findings silently on a target that rate-limits it. The web engine counted an HTTP 429 as an answer and a timed-out request as "no match", so two identical scans of the same site could give different findings while both claimed full coverage. Every answer and every failed HTTP request is now checked: the checks that got HTTP 429 or 503 or no answer are run again (up to twice, after the target's `Retry-After`, at 80% of the rate the target really answered at, never more than half the previous rate). A finding matched on a throttle page is dropped; the check's real answer, when it gets one, decides. Checks that still get no real answer are reported: the text report prints `WARNING: Incomplete coverage: the target rate-limited the scanner (N HTTP 429/503 responses), so coverage is reduced.` (the platform's wording), the JSON output sets `coverage_incomplete` and lists `coverage_notes`, the SARIF run carries `coverage: partial`, and `--fail-on` exits 2 instead of 0 when nothing reached the threshold.
+- A site that answers 503 when it throttles is recognised from the first pass: the checks it still answers 503 at the end are reported, even when there are only a few.
+- TLS checks of `web-scan --active` (old TLS versions, weak cipher suites) are not counted as unanswered when the site refuses the handshake: the refusal is their answer.
+- The answers the web engine stores during a scan are read and deleted every 2 seconds, so they never fill the disk, and they are removed if the scan is stopped (Ctrl-C or SIGTERM).
 
 ## [1.3.17]
 
