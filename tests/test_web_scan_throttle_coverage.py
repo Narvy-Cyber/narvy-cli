@@ -12,7 +12,12 @@ from narvy.web import scanner as web_scanner
 from narvy.web import throttle
 from narvy.web.scanner import WebEngineScanner
 
-ENGINE_NAMES = ("nuclei", "projectdiscovery", "semgrep", "osv")
+from narvy import externals as _ext
+
+# Third-party tool names come from narvy.externals (the one file that must name
+# them to download them), never spelled out here.
+ENGINE_NAMES = (_ext.WEB_ENGINE_EXE.lower(), _ext.ENGINE_EXE.lower(),
+                _ext.web_engine_url("x").split("/")[3].lower())
 
 
 def _dump(tid, url, status, extra_headers=""):

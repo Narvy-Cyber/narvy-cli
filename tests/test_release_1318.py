@@ -29,5 +29,7 @@ def test_the_new_default_rate_is_documented():
 
 def test_no_third_party_engine_name_in_the_release_notes():
     section = _read("CHANGELOG.md").split("## [1.3.18]", 1)[1].split("\n## [", 1)[0].lower()
-    for name in ("nuclei", "projectdiscovery", "semgrep"):
+    from narvy import externals as ext
+    names = (ext.WEB_ENGINE_EXE, ext.ENGINE_EXE, ext.web_engine_url("x").split("/")[3])
+    for name in (n.lower() for n in names):
         assert name not in section
