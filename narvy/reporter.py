@@ -1,5 +1,5 @@
 import json
-from typing import List, Dict, Any
+from typing import Any, Callable, Dict, List, Optional
 
 from narvy import __version__
 from narvy.secret_output import sarif_secret_properties
@@ -40,10 +40,14 @@ _FAIRPLAY_COVERAGE_TEXT = (
 def generate_sarif_report(findings: List[Dict[str, Any]], rules: List[Dict[str, Any]],
                           encrypted: bool = False,
                           encrypted_artifact_uri: str = None,
-                          coverage_notes: List[str] = None) -> Dict[str, Any]:
+                          coverage_notes: List[str] = None,
+                          result_extra: Optional[Callable[[Dict[str, Any]], Dict[str, Any]]] = None,
+                          uri_for: Optional[Callable[[Any], str]] = None) -> Dict[str, Any]:
     """Generate a SARIF v2.1.0 report. ``coverage_notes``: parts of the target
     the scan did not analyse (Flutter Dart AOT, React Native bundles), written
-    as invocation notifications and run.properties.coverageNotes."""
+    as invocation notifications and run.properties.coverageNotes.
+    ``result_extra(finding)``: extra result keys (partialFingerprints,
+    baselineState, suppressions). ``uri_for(file_path)``: the artifact URI."""
     _SARIF_PRECISION = {"LOW": "low", "MEDIUM": "medium", "HIGH": "high"}
 
     # SARIF's standard per-result field; properties.severity keeps our own label.
@@ -69,7 +73,7 @@ def generate_sarif_report(findings: List[Dict[str, Any]], rules: List[Dict[str, 
             "locations": [{
                 "physicalLocation": {
                     "artifactLocation": {
-                        "uri": finding['file_path']
+                        "uri": uri_for(finding['file_path']) if uri_for else finding['file_path']
                     },
                     "region": {
                         "startLine": finding.get('line', 1)
@@ -94,6 +98,8 @@ def generate_sarif_report(findings: List[Dict[str, Any]], rules: List[Dict[str, 
                 **({"review": True} if finding.get('review') else {}),
             }
         })
+        if result_extra:
+            results[-1].update(result_extra(finding))
 
     if encrypted:
         _coverage_result: Dict[str, Any] = {

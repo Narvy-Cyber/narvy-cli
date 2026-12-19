@@ -47,6 +47,10 @@ jobs:
         # A Community account includes 3 uploads; the next --upload fails the build (exit 4, HTTP 403),
         # so set NARVY_TOKEN on a paid account (Solo and up) for regular use.
         # Secrets are not passed to pull requests from forks: those runs stay local.
+        # Existing project: commit a baseline so only NEW findings fail the build
+        # (narvy scan . -o json -f narvy-results.json && narvy baseline create narvy-results.json),
+        # then add `--baseline .narvy-baseline.json` below. Accepted findings go in .narvyignore
+        # (`rule_id path_glob reason`, one per line).
         env:
           NARVY_TOKEN: ${{ secrets.NARVY_TOKEN }}
         run: |

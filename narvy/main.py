@@ -46,6 +46,8 @@ from .rule_engine import load_rules_from_dir, run_rules_on_file
 from . import auth, own_reports, uploader, telemetry
 from . import secret_output, tool_log
 from . import app_inventory
+from . import baseline as baseline_mod
+from . import html_report
 from .third_party_filter import get_own_package_roots, resolve_file_scope, check_android_override, detect_own_package
 from .scope_config import load_scope_config
 from . import code_engine
@@ -2172,11 +2174,13 @@ def _parts_not_covered(scan_meta):
     return out
 
 
-def _group_findings(findings):
-    """One row per (severity, rule, file): hit count and the lines involved."""
+def _group_findings(findings, state=None):
+    """One row per (severity, rule, file): hit count and the lines involved.
+    ``state(finding)``: with a baseline, new and unchanged hits get separate rows."""
     groups: Dict[tuple, Dict[str, Any]] = {}
     for f in findings:
-        key = (f.get("severity"), f.get("rule_id"), f.get("name"), f.get("file_path"))
+        key = (f.get("severity"), f.get("rule_id"), f.get("name"), f.get("file_path"),
+               state(f) if state else None)
         g = groups.get(key)
         if g is None:
             groups[key] = g = {"finding": f, "count": 0, "lines": []}
@@ -2196,8 +2200,12 @@ def _lines_cell(lines, limit=4):
     return shown + (f" (+{len(uniq) - limit})" if len(uniq) > limit else "")
 
 
-def _scan_to_json(all_findings, rules, scan_mode, target_path, encrypted, scan_meta=None):
-    """Flat machine-readable JSON for `narvy scan --output json`."""
+def _scan_to_json(all_findings, rules, scan_mode, target_path, encrypted, scan_meta=None,
+                  triage=None):
+    """Flat machine-readable JSON for `narvy scan --output json`. Paths are
+    relative to the scanned folder; no absolute local path is written."""
+    if triage is None:
+        triage = baseline_mod.Triage(all_findings, target_path)
     by_sev: Dict[str, int] = {}
     out_findings: List[Dict[str, Any]] = []
     for f in all_findings:
@@ -2209,7 +2217,7 @@ def _scan_to_json(all_findings, rules, scan_mode, target_path, encrypted, scan_m
             "name": f.get("name"),
             "severity": sev,
             "confidence": f.get("confidence", "MEDIUM"),
-            "file_path": f.get("file_path"),
+            "file_path": baseline_mod.report_path(f.get("file_path"), target_path),
             "line": f.get("line"),
             "location_symbol": f.get("location_symbol"),
             "engine": f.get("engine"),
@@ -2218,6 +2226,7 @@ def _scan_to_json(all_findings, rules, scan_mode, target_path, encrypted, scan_m
             "cwe": details.get("cwe"),
             "masvs": details.get("masvs"),
             **secret_output.json_secret_fields(f),
+            **triage.json_fields(f),
         })
         if f.get("original_severity"):
             out_findings[-1]["original_severity"] = f["original_severity"]
@@ -2262,13 +2271,22 @@ def _scan_to_json(all_findings, rules, scan_mode, target_path, encrypted, scan_m
     if not_covered:
         # Machine form of the terminal line: 0 findings in these is UNKNOWN.
         summary["not_covered"] = not_covered
+    tri = triage.counts(all_findings)
+    if triage.uses_baseline:
+        summary["baseline"] = {"file": os.path.basename(triage.baseline.source),
+                               "new": tri["new"], "unchanged": tri["unchanged"],
+                               "absent": tri["absent"]}
+    if tri["ignored"]:
+        summary["ignored"] = tri["ignored"]
+    root_name = os.path.basename(os.path.normpath(os.path.abspath(target_path))) if target_path else ""
     return {
         "tool": "Narvy CLI",
         "version": __version__,
         "scan_mode": scan_mode,
-        "target": os.path.basename(target_path),
+        "target": root_name,
+        "scan_root_name": root_name,
         "encrypted": bool(encrypted),
-        "summary": summary,
+        "summary": baseline_mod.scrub(summary, target_path),
         "findings": out_findings,
     }
 
@@ -2505,6 +2523,22 @@ def _preflight_bom_paths(args, target_path):
         raise SystemExit(EXIT_BAD_TARGET)
 
 
+def cmd_baseline_create(args):
+    try:
+        baseline = baseline_mod.load_baseline(args.report)
+    except baseline_mod.BaselineError as e:
+        console.print(f"[bold red]Error:[/bold red] {rich_escape(str(e))}")
+        raise SystemExit(EXIT_BAD_TARGET)
+    try:
+        n = baseline_mod.write_baseline(baseline, args.file, __version__)
+    except OSError as e:
+        console.print(f"[bold red]Could not write {rich_escape(args.file)}: {rich_escape(str(e))}[/bold red]")
+        raise SystemExit(EXIT_ERROR)
+    console.print(f"[bold green]Baseline with {n} finding(s) written to {rich_escape(args.file)}.[/bold green]")
+    console.print(f"[dim]Use it with: narvy scan <target> --baseline {rich_escape(args.file)} "
+                  "--fail-on high[/dim]")
+
+
 def cmd_sbom(args):
     target = args.target
     if not os.path.exists(target) or not _bom_target_supported(target):
@@ -2548,7 +2582,129 @@ def cmd_verify_sbom(args):
 
 
 _DEFAULT_OUT = {"sarif": "narvy-results.sarif", "json": "narvy-results.json",
-                "gitlab": "gl-sast-report.json"}
+                "gitlab": "gl-sast-report.json", "html": "narvy-report.html"}
+_FILE_OUTPUTS = ("sarif", "json", "gitlab", "html")
+
+
+def _load_triage_inputs(args, target_path):
+    """--baseline and the ignore file, read before the scan: a bad file is exit 3."""
+    baseline = None
+    if getattr(args, "baseline", None):
+        try:
+            baseline = baseline_mod.load_baseline(args.baseline)
+        except baseline_mod.BaselineError as e:
+            console.print(f"[bold red]Error:[/bold red] --baseline: {rich_escape(str(e))}")
+            raise SystemExit(EXIT_BAD_TARGET)
+        console.print(f"[dim]Baseline: {len(baseline.entries)} finding(s) from "
+                      f"{rich_escape(args.baseline)}.[/dim]")
+    ignore_path = getattr(args, "ignore_file", None)
+    if ignore_path:
+        if not os.path.isfile(ignore_path):
+            console.print(f"[bold red]Error:[/bold red] --ignore-file: file not found: "
+                          f"{rich_escape(ignore_path)}")
+            raise SystemExit(EXIT_BAD_TARGET)
+    else:
+        base = target_path if os.path.isdir(target_path) else os.getcwd()
+        candidate = os.path.join(base, baseline_mod.IGNORE_FILE_NAME)
+        ignore_path = candidate if os.path.isfile(candidate) else None
+    entries = []
+    if ignore_path:
+        try:
+            entries = baseline_mod.load_ignore_file(ignore_path)
+        except baseline_mod.BaselineError as e:
+            console.print(f"[bold red]Error:[/bold red] {rich_escape(str(e))}")
+            raise SystemExit(EXIT_BAD_TARGET)
+        console.print(f"[dim]Ignore file: {len(entries)} entr{'y' if len(entries) == 1 else 'ies'} "
+                      f"from {rich_escape(ignore_path)}.[/dim]")
+    return baseline, entries, ignore_path
+
+
+def _incomplete_lines(scan_meta):
+    """(style, text) of the code and dependency coverage warnings, shared by the
+    terminal and the HTML report."""
+    out = []
+    if scan_meta.get("code_coverage"):
+        out.append(("bold yellow",
+                    f"Code analysis is INCOMPLETE: it did not run "
+                    f"({scan_meta['code_coverage']['note']}). 0 code findings is UNKNOWN, "
+                    f"not clean."))
+    sca_cov = scan_meta.get("sca_coverage")
+    if isinstance(sca_cov, dict) and sca_cov.get("status") == "degraded":
+        _unres = sca_cov.get("dependencies_unresolved", 0)
+        _host, _why = _sca_db_problem(sca_cov)
+        out.append(("bold yellow",
+                    f"SCA is INCOMPLETE: the vulnerability database at "
+                    f"{_host} gave no usable answer ({_why}), so {_unres} "
+                    f"dependency(ies) could not be checked. Treat 0 CVEs on those as UNKNOWN, "
+                    f"not as clean - re-run later."))
+    if isinstance(sca_cov, dict) and sca_cov.get("dependencies_unverified"):
+        _reasons = sca_cov.get("degraded_reasons") or []
+        _why = []
+        if "no_swifturl_mapping" in _reasons:
+            _why.append("iOS libraries with no known source repository URL "
+                        "(the advisory data is keyed by repository)")
+        if "ecosystem_not_covered" in _reasons:
+            _why.append("an ecosystem the vulnerability database does not carry")
+        out.append(("yellow",
+                    f"SCA coverage note: {sca_cov['dependencies_unverified']} "
+                    f"dependency(ies) could not be fully verified ({'; '.join(_why) or 'no lookup key'}). "
+                    f"0 CVEs on those is UNKNOWN, not clean."))
+    if isinstance(sca_cov, dict) and sca_cov.get("dependencies_from_stale_cache"):
+        _vdb = sca_cov.get("vulnerability_db") or {}
+        if _vdb.get("source") == "local":
+            _stale = [e for e, i in (_vdb.get("ecosystems") or {}).items() if i.get("stale")]
+            _ages = ", ".join(f"{e} {_vdb['ecosystems'][e].get('age_hours')} h" for e in _stale)
+            out.append(("yellow",
+                        f"SCA coverage note: {sca_cov['dependencies_from_stale_cache']} "
+                        f"dependency result(s) came from a local vulnerability database older than "
+                        f"{sca_vulndb_localdb.max_age_hours():g} h ({_ages}); newer advisories may be "
+                        f"missing. Run `{_db_update_command(_stale)}`."))
+        else:
+            out.append(("yellow",
+                        f"SCA coverage note: {sca_cov['dependencies_from_stale_cache']} "
+                        f"dependency result(s) came from an expired local cache because the "
+                        f"vulnerability database was unavailable; newer advisories may be missing."))
+    return out
+
+
+def _coverage_report_lines(scan_mode, scan_meta, uncovered_notes, unreadable, encrypted, target_path):
+    """What this scan did NOT analyse, as plain text for the HTML report
+    (the terminal's wording, local paths removed)."""
+    lines = []
+    if encrypted:
+        lines.append("This IPA is FairPlay-encrypted: this local run covered the cleartext "
+                     "surface only, not the app's own (encrypted) code.")
+    if uncovered_notes:
+        lines.append("COVERAGE NOTICE: this scan did not cover the whole project. "
+                     f"Scanned mode: {_scanned_modes_label(scan_mode, scan_meta)}.")
+        lines.extend(uncovered_notes)
+    if unreadable:
+        lines.append(f"{len(unreadable)} file(s) or folder(s) could not be read (permissions) "
+                     "and were not scanned.")
+    lines.extend(text for _style, text in _incomplete_lines(scan_meta))
+    not_covered = _parts_not_covered(scan_meta)
+    if not_covered:
+        lines.append(f"Partial scan, not covered: {'; '.join(not_covered)}. "
+                     "The parts not covered are UNKNOWN, not clean.")
+    return [baseline_mod.scrub_text(str(l), target_path) for l in lines]
+
+
+def _print_triage_summary(triage, all_findings):
+    """Baseline counts and the ignored findings with their reason."""
+    counts = triage.counts(all_findings)
+    if triage.uses_baseline:
+        gone = (f", {counts['absent']} in the baseline no longer found" if counts["absent"] else "")
+        console.print(f"\n[bold]Baseline: {counts['new']} new, {counts['unchanged']} already in "
+                      f"baseline{gone}.[/bold]")
+    ignored = [f for f in all_findings if triage.is_ignored(f)]
+    if ignored:
+        console.print(f"\n[bold]Ignored by {rich_escape(str(triage.ignore_source or baseline_mod.IGNORE_FILE_NAME))} "
+                      f"({len(ignored)}), not counted by --fail-on:[/bold]")
+        for f in sorted(ignored, key=lambda x: _SEV_ORDER.get(str(x.get("severity") or "").upper(), 5)):
+            console.print(f"  - {rich_escape(str(f.get('severity') or '').upper())} "
+                          f"{rich_escape(str(f.get('name') or f.get('rule_id')))}  "
+                          f"{_finding_location_text(f)}  "
+                          f"[dim]ignored ({rich_escape(triage.ignored[id(f)])})[/dim]")
 
 
 def cmd_scan(args):
@@ -2602,7 +2758,7 @@ def cmd_scan(args):
             raise SystemExit(EXIT_BAD_TARGET)
 
     # Make sure the --file destination is writable before scanning.
-    if args.output in ("sarif", "json", "gitlab") and args.file != "-":
+    if args.output in _FILE_OUTPUTS and args.file != "-":
         _default_out = _DEFAULT_OUT[args.output]
         _preflight_out = args.file or _default_out
         _werr = _preflight_output_writable(_preflight_out)
@@ -2614,6 +2770,7 @@ def cmd_scan(args):
 
     _preflight_bom_paths(args, target_path)
     _bom_key = _load_sign_key_or_exit(getattr(args, "sign_key", None))
+    _baseline, _ignore_entries, _ignore_source = _load_triage_inputs(args, target_path)
 
     # Android and iOS-binary paths only: iOS source mode classifies vendored
     # code by directory convention instead.
@@ -2712,6 +2869,8 @@ def cmd_scan(args):
     # severity decision, before the table, JSON, SARIF and the upload payload.
     # Narvy never tests a secret; no output (local or uploaded) carries a raw value.
     secret_output.present_cli_findings(all_findings, target_path, scan_mode)
+    triage = baseline_mod.Triage(all_findings, target_path, _baseline, _ignore_entries,
+                                 _ignore_source)
 
     # Say so when a hybrid repo (RN/Flutter/Capacitor) has code this mode
     # didn't cover, instead of exiting 0 silently.
@@ -2747,8 +2906,9 @@ def cmd_scan(args):
         scan_meta = dict(scan_meta)
         scan_meta["structural_coverage"] = structural_cov
 
-    if args.output in ('sarif', 'json', 'gitlab'):
+    if args.output in _FILE_OUTPUTS:
         # Written to a file, never stdout: progress notes would interleave.
+        report_text = None
         if args.output in ('sarif', 'gitlab'):
             report = generate_sarif_report(
                 all_findings, rules,
@@ -2756,6 +2916,8 @@ def cmd_scan(args):
                 encrypted_artifact_uri=os.path.basename(target_path) if encrypted_scan else None,
                 coverage_notes=(compiled_bundle.coverage_notes(scan_meta.get("compiled_bundles"))
                                 + code_gap_notes),
+                result_extra=triage.sarif_fields,
+                uri_for=lambda p: baseline_mod.report_path(p, target_path),
             )
             if structural_cov:
                 try:
@@ -2770,18 +2932,28 @@ def cmd_scan(args):
                     report, version=__version__, started=scan_started, ended=time.time(),
                     default_file=target_path if os.path.isfile(target_path) else None)
                 label = "GitLab SAST report"
+        elif args.output == 'html':
+            report = _scan_to_json(all_findings, rules, scan_mode, target_path, encrypted_scan,
+                                   scan_meta=scan_meta, triage=triage)
+            report_text = html_report.render(report, _coverage_report_lines(
+                scan_mode, scan_meta, uncovered_notes, unreadable, encrypted_scan, target_path))
+            out_file = args.file or _DEFAULT_OUT["html"]
+            label = "HTML report"
         else:
-            report = _scan_to_json(all_findings, rules, scan_mode, target_path, encrypted_scan, scan_meta=scan_meta)
+            report = _scan_to_json(all_findings, rules, scan_mode, target_path, encrypted_scan,
+                                   scan_meta=scan_meta, triage=triage)
             out_file = args.file or "narvy-results.json"
             label = "JSON report"
+        if report_text is None:
+            report_text = json.dumps(report, indent=2)
         # `--file -` streams machine output to stdout (progress/notes go to stderr) so `... -f - | jq` works.
         if args.file == "-":
-            sys.stdout.write(json.dumps(report, indent=2) + "\n")
+            sys.stdout.write(report_text.rstrip("\n") + "\n")
             sys.stdout.flush()
         else:
             try:
-                with open(out_file, 'w') as f:
-                    json.dump(report, f, indent=2)
+                with open(out_file, 'w', encoding='utf-8') as f:
+                    f.write(report_text)
             except OSError as e:
                 console.print(f"\n[bold red]Could not write {label} to {out_file}: {e}[/bold red]")
                 console.print("[dim]Check the parent directory exists and is writable, or pick a different --file path.[/dim]")
@@ -2789,7 +2961,11 @@ def cmd_scan(args):
             console.print(f"\n[bold green]{label} saved to {out_file}[/bold green]")
     else:
         console.print("\n[bold]--- Local Analysis Complete ---[/bold]")
-        if not all_findings:
+        shown = [f for f in all_findings if not triage.is_ignored(f)]
+        if not shown and all_findings:
+            console.print("[bold green]No issues found besides the ignored findings listed "
+                          "below.[/bold green]")
+        elif not shown:
             if encrypted_scan:
                 console.print(
                     "[bold yellow]No issues in the readable surface of this "
@@ -2809,8 +2985,9 @@ def cmd_scan(args):
             else:
                 console.print("[bold green]No issues found based on the current rule set.[/bold green]")
         else:
-            console.print(f"[bold red]Found {len(all_findings)} potential issues:[/bold red]")
+            console.print(f"[bold red]Found {len(shown)} potential issues:[/bold red]")
             group_rows = not getattr(args, "no_group", False)
+            with_state = triage.uses_baseline
             table = Table(title="Vulnerability Summary")
             table.add_column("Severity", justify="center", style="bold")
             # fold, not the default ellipsis: a path has no space to wrap on,
@@ -2821,14 +2998,17 @@ def cmd_scan(args):
             if group_rows:
                 table.add_column("Hits", justify="right")
             table.add_column("Confidence", justify="center", style="dim")
+            if with_state:
+                table.add_column("Status", justify="center")
             if group_rows:
                 rows = [(g["finding"], g["count"], _lines_cell(g["lines"]))
-                        for g in _group_findings(all_findings)]
+                        for g in _group_findings(
+                            shown, state=(lambda f: triage.state.get(id(f))) if with_state else None)]
             else:
                 # A compiled binary has no line-number table, so `line` there is
                 # a placeholder kept only for SARIF.
                 rows = [(f, 1, "-" if f.get('location_symbol') else str(f.get('line', '?')))
-                        for f in sorted(all_findings, key=lambda x: _SEV_ORDER.get(x['severity'], 5))]
+                        for f in sorted(shown, key=lambda x: _SEV_ORDER.get(x['severity'], 5))]
             for finding, count, line_cell in rows:
                 sev_style = _SEV_STYLE.get(finding['severity'], "white")
                 confidence = finding.get('confidence', 'MEDIUM')
@@ -2840,16 +3020,18 @@ def cmd_scan(args):
                 if group_rows:
                     cells.append(str(count))
                 cells.append(f"[{conf_style}]{confidence}[/{conf_style}]")
+                if with_state:
+                    cells.append("baseline" if triage.is_baselined(finding) else "[bold]new[/bold]")
                 table.add_row(*cells)
             out_console.print(table)
-            if group_rows and len(rows) < len(all_findings):
+            if group_rows and len(rows) < len(shown):
                 console.print(
-                    f"[dim]{len(rows)} rows for {len(all_findings)} hits: the same rule in the "
+                    f"[dim]{len(rows)} rows for {len(shown)} hits: the same rule in the "
                     "same file is one row (Hits = how many times). --no-group shows one row "
                     "per hit. JSON/SARIF output always lists every hit.[/dim]")
             console.print()
             console.rule("[bold]Finding Detail[/bold]")
-            _print_findings_detail(console, all_findings)
+            _print_findings_detail(console, shown)
             console.print()
             if scan_mode in ("android", "android-bundle", "android-source",
                              "ios-binary", "ios-source"):
@@ -2858,6 +3040,8 @@ def cmd_scan(args):
                     "flagged as yours? Add a .narvy-scope.yml to this repo to correct "
                     f"it - see the '.narvy-scope.yml' section of {DOCS_URL}[/dim]"
                 )
+
+    _print_triage_summary(triage, all_findings)
 
     if uncovered_notes:
         console.print(
@@ -3006,7 +3190,7 @@ def cmd_scan(args):
         elif scan_meta.get("compiled_bundles") and scan_mode in ("android", "android-bundle"):
             scope = "the decompiled Java/Kotlin part of the app (see the coverage notice)"
         console.print(_rules_sentence(scope, all_findings, scan_meta))
-        if args.output not in ('sarif', 'json', 'gitlab') and all_findings:
+        if args.output not in _FILE_OUTPUTS and all_findings:
             if getattr(args, "no_group", False):
                 console.print("One row per rule hit, no de-duplication.")
             else:
@@ -3016,53 +3200,9 @@ def cmd_scan(args):
         console.print("To keep results in your Narvy dashboard (de-duplication, false-positive filtering, "
                       f"history), {_how}.")
 
-    if scan_meta.get("code_coverage"):
-        console.print(
-            f"[bold yellow]Code analysis is INCOMPLETE: it did not run "
-            f"({rich_escape(scan_meta['code_coverage']['note'])}). 0 code findings is UNKNOWN, "
-            f"not clean.[/bold yellow]"
-        )
-    # SCA whose vulnerability database gave no usable answer reports 0 CVEs as UNKNOWN, not clean.
+    for _style, _text in _incomplete_lines(scan_meta):
+        console.print(f"[{_style}]{rich_escape(_text)}[/{_style}]")
     sca_cov = scan_meta.get("sca_coverage")
-    if isinstance(sca_cov, dict) and sca_cov.get("status") == "degraded":
-        _unres = sca_cov.get("dependencies_unresolved", 0)
-        _host, _why = _sca_db_problem(sca_cov)
-        console.print(
-            f"[bold yellow]SCA is INCOMPLETE: the vulnerability database at "
-            f"{rich_escape(_host)} gave no usable answer ({_why}), so {_unres} "
-            f"dependency(ies) could not be checked. Treat 0 CVEs on those as UNKNOWN, "
-            f"not as clean - re-run later.[/bold yellow]"
-        )
-    if isinstance(sca_cov, dict) and sca_cov.get("dependencies_unverified"):
-        _reasons = sca_cov.get("degraded_reasons") or []
-        _why = []
-        if "no_swifturl_mapping" in _reasons:
-            _why.append("iOS libraries with no known source repository URL "
-                        "(the advisory data is keyed by repository)")
-        if "ecosystem_not_covered" in _reasons:
-            _why.append("an ecosystem the vulnerability database does not carry")
-        console.print(
-            f"[yellow]SCA coverage note: {sca_cov['dependencies_unverified']} "
-            f"dependency(ies) could not be fully verified ({'; '.join(_why) or 'no lookup key'}). "
-            f"0 CVEs on those is UNKNOWN, not clean.[/yellow]"
-        )
-    if isinstance(sca_cov, dict) and sca_cov.get("dependencies_from_stale_cache"):
-        _vdb = sca_cov.get("vulnerability_db") or {}
-        if _vdb.get("source") == "local":
-            _stale = [e for e, i in (_vdb.get("ecosystems") or {}).items() if i.get("stale")]
-            _ages = ", ".join(f"{e} {_vdb['ecosystems'][e].get('age_hours')} h" for e in _stale)
-            console.print(
-                f"[yellow]SCA coverage note: {sca_cov['dependencies_from_stale_cache']} "
-                f"dependency result(s) came from a local vulnerability database older than "
-                f"{sca_vulndb_localdb.max_age_hours():g} h ({_ages}); newer advisories may be "
-                f"missing. Run `{_db_update_command(_stale)}`.[/yellow]"
-            )
-        else:
-            console.print(
-                f"[yellow]SCA coverage note: {sca_cov['dependencies_from_stale_cache']} "
-                f"dependency result(s) came from an expired local cache because the "
-                f"vulnerability database was unavailable; newer advisories may be missing.[/yellow]"
-            )
 
     # Must stay last so failing the build never swallows the report/upload.
     # A coverage gap = a pass that couldn't read the target, where exit 0 would falsely claim clean.
@@ -3096,7 +3236,17 @@ def cmd_scan(args):
                 _gap_note = code_engine.degraded_coverage_note()
                 if _gap_note:
                     coverage_gaps.append(_gap_note)
-    _exit_on_fail_on(_gate_findings(all_findings, team_dismissed, getattr(args, "fail_on", None)),
+    gated = triage.gated(all_findings)
+    if getattr(args, "fail_on", None) and len(gated) < len(all_findings):
+        _tc = triage.counts(all_findings)
+        _bits = []
+        if _tc["unchanged"]:
+            _bits.append(f"{_tc['unchanged']} already in the baseline")
+        if _tc["ignored"]:
+            _bits.append(f"{_tc['ignored']} ignored")
+        console.print(f"[dim]--fail-on: {' and '.join(_bits)} not counted; "
+                      f"{len(gated)} new finding(s) checked.[/dim]")
+    _exit_on_fail_on(_gate_findings(gated, team_dismissed, getattr(args, "fail_on", None)),
                      getattr(args, "fail_on", None), coverage_gaps=coverage_gaps)
 
 
@@ -3212,7 +3362,7 @@ def cmd_upload_all(args):
 
 def _reject_format_as_file(output_file):
     """Catch a swapped flag: -f/--file given a format name (e.g. `-f json`) instead of a path."""
-    if output_file in ("text", "json", "sarif", "gitlab"):
+    if output_file in ("text", "json", "sarif", "gitlab", "html"):
         console.print(
             f"[bold red]ERROR:[/bold red] -f/--file expects a file path but got "
             f"'{output_file}', which is a format name. Use [bold]-o {output_file}[/bold] "
@@ -4086,11 +4236,11 @@ def cli(prog=None):
     p_scan.add_argument("--max-mem", default="auto", help="Upper limit for the decompiler Java heap, e.g. '2g' or '4096m'. Default 'auto': sized from the app and the memory free right now. Android only.")
     p_scan.add_argument("--force", action="store_true",
                         help="Run the decompiler with exactly --max-mem, without automatic heap sizing or the out-of-memory retry.")
-    p_scan.add_argument("--output", "-o", "--format", dest="output", default="console", choices=["console", "sarif", "json", "gitlab"],
-                        type=str.lower, help="Output format: console (default), sarif, json, or gitlab (GitLab SAST report for artifacts:reports:sast). sarif, json and gitlab are written to --file.")
+    p_scan.add_argument("--output", "-o", "--format", dest="output", default="console", choices=["console", "sarif", "json", "gitlab", "html"],
+                        type=str.lower, help="Output format: console (default), sarif, json, gitlab (GitLab SAST report for artifacts:reports:sast) or html (a self-contained report to share or print to PDF). sarif, json, gitlab and html are written to --file.")
     p_scan.add_argument("-v", "--verbose", action="store_true",
                         help="List every file the scan could not read, not just the count.")
-    p_scan.add_argument("--file", "-f", default=None, help="Output file for --output sarif/json/gitlab (default: narvy-results.sarif, narvy-results.json or gl-sast-report.json). Ignored for console output.")
+    p_scan.add_argument("--file", "-f", default=None, help="Output file for --output sarif/json/gitlab/html (default: narvy-results.sarif, narvy-results.json, gl-sast-report.json or narvy-report.html). Ignored for console output.")
     p_scan.add_argument("--upload", action="store_true", help="Send the findings (never your code or binary) to your Narvy dashboard. Needs `narvy login`. Free accounts include 3 uploads.")
     p_scan.add_argument("--upload-binary", action="store_true", help="Upload the binary itself (.apk/.aab/.ipa) for a server-side scan instead of the results. Implies --upload. Needs a paid plan.")
     p_scan.add_argument("--app", metavar="NAME_OR_ID", help="With --upload: add the results to this existing app (name or app ID, see `narvy scans`) instead of matching it by git remote or folder name.")
@@ -4100,6 +4250,14 @@ def cli(prog=None):
                         help="Console table: one row per rule hit instead of grouping the same rule in the same file.")
     p_scan.add_argument("--fail-on", choices=["critical", "high", "medium", "low", "any"],
                         help=FAIL_ON_HELP + " Evaluated after --upload, so the results are still sent.")
+    p_scan.add_argument("--baseline", metavar="FILE", default=None,
+                        help="A previous JSON report (-o json) or a file written by `narvy baseline create`. "
+                             "Findings already in it are reported but not counted by --fail-on: only new "
+                             "findings fail the build.")
+    p_scan.add_argument("--ignore-file", metavar="FILE", default=None,
+                        help=f"Accepted findings, one `rule_id path_glob reason` per line (default: "
+                             f"{baseline_mod.IGNORE_FILE_NAME} in the scanned folder). Ignored findings are "
+                             "listed with their reason and not counted by --fail-on.")
     p_scan.add_argument("--sbom", metavar="FILE", default=None,
                         help="Also write a CycloneDX SBOM of the dependencies (offline). Source directory, .apk/.aab or .ipa.")
     p_scan.add_argument("--sign-key", metavar="KEY.pem", default=None,
@@ -4128,6 +4286,17 @@ def cli(prog=None):
     p_db_up.set_defaults(func=cmd_db_update)
     p_db_st = db_sub.add_parser("status", allow_abbrev=False, help="List the cached ecosystems, their age and size")
     p_db_st.set_defaults(func=cmd_db_status)
+
+    p_base = sub.add_parser("baseline", allow_abbrev=False,
+                            help="Write a baseline file for `narvy scan --baseline`")
+    base_sub = p_base.add_subparsers(dest="baseline_command", required=True)
+    p_base_create = base_sub.add_parser("create", allow_abbrev=False,
+                                        help="Write a baseline from a JSON report (`narvy scan ... -o json`)")
+    p_base_create.add_argument("report", help="JSON report written by `narvy scan ... -o json`")
+    p_base_create.add_argument("--output", "-o", "--file", "-f", dest="file",
+                               default=baseline_mod.DEFAULT_BASELINE_FILE,
+                               help=f"Baseline file to write (default: {baseline_mod.DEFAULT_BASELINE_FILE})")
+    p_base_create.set_defaults(func=cmd_baseline_create)
 
     p_sbom = sub.add_parser("sbom", allow_abbrev=False,
                             help="Write a CycloneDX SBOM of a source directory, APK/AAB or IPA (offline, optional Ed25519 signature)")

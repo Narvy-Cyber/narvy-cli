@@ -4,6 +4,20 @@ All notable changes to this project are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.3.21] - 2026-12-19
+
+### Added
+
+- `narvy scan --baseline FILE`: FILE is an earlier JSON report (`-o json`). Findings already in it are still reported, marked as baseline, and do not count for `--fail-on`: only new findings fail the build. The summary prints `Baseline: N new, M already in baseline`. A finding is matched by a fingerprint that does not depend on its line number, so moving code does not make it new; editing the flagged line does. JSON findings carry `fingerprint` and `baseline_state`; SARIF results carry `partialFingerprints` and `baselineState` (`new` or `unchanged`). A missing or invalid baseline file stops the scan with exit code 3.
+- `narvy baseline create report.json -o .narvy-baseline.json` writes a smaller baseline file from a JSON report.
+- `.narvyignore` in the scanned folder (or `--ignore-file FILE`): one `rule_id path_glob reason` per line, the reason is required. Ignored findings are listed with their reason, marked `ignored` in JSON and as accepted suppressions in SARIF, and do not count for `--fail-on`. An entry without a reason stops the scan with exit code 3.
+- `narvy scan -o html` writes one self-contained HTML file (no script, no external resource) to hand over or print to PDF: summary by severity, what the scan did not cover, every finding with its description, recommendation and location, and the baseline and ignored findings when used. Secret values are masked as in the other outputs.
+- The `init-ci` templates show how to add a baseline.
+
+### Fixed
+
+- The JSON report no longer contains absolute local paths: finding paths are relative to the scanned folder and the scanned folder is given by name only (`scan_root_name`; `target` also gives the folder name when scanning `.`). A local vulnerability database path is written from `~`.
+
 ## [1.3.20] - 2026-12-18
 
 ### Fixed

@@ -15,6 +15,11 @@
 # it, the scan stays local. A Community account includes 3 uploads; the next
 # --upload fails the pipeline (exit 4, HTTP 403), so set NARVY_TOKEN on a paid
 # account (Solo and up) for regular use.
+# Existing project: commit a baseline so only NEW findings fail the pipeline
+# (narvy scan . -o json -f narvy-results.json && narvy baseline create narvy-results.json),
+# then add `--baseline .narvy-baseline.json` to the narvy scan line. Accepted
+# findings go in .narvyignore (`rule_id path_glob reason`, one per line).
+#   - narvy scan . --output gitlab --file gl-sast-report.json --baseline .narvy-baseline.json ${NARVY_TOKEN:+--upload} --fail-on high || echo $? > narvy-exit-code
 stages:
   - test
 

@@ -130,7 +130,7 @@ def test_cmd_scan_output_gitlab_writes_the_report(monkeypatch, tmp_path):
 
 def test_output_choice_and_format_as_file_guard():
     parser_src = open(cli_main.__file__, encoding="utf-8").read()
-    assert 'choices=["console", "sarif", "json", "gitlab"]' in parser_src
+    assert 'choices=["console", "sarif", "json", "gitlab", "html"]' in parser_src
     with pytest.raises(SystemExit):
         cli_main._reject_format_as_file("gitlab")
 

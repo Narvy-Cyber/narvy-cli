@@ -37,7 +37,7 @@ def _has_narvy_marker(data) -> bool:
 
 
 def is_own_report(path: str) -> bool:
-    """True for this run's --file target or a JSON/SARIF report narvy wrote."""
+    """True for this run's --file target or a JSON/SARIF/HTML report narvy wrote."""
     try:
         real = os.path.realpath(path)
     except (OSError, ValueError):
@@ -50,9 +50,13 @@ def is_own_report(path: str) -> bool:
     try:
         if os.path.isfile(real) and os.path.getsize(real) <= _MAX_REPORT_BYTES:
             with open(real, "rb") as f:
-                if f.read(256).lstrip(b"\xef\xbb\xbf \t\r\n").startswith(b"{"):
+                head = f.read(512)
+                if head.lstrip(b"\xef\xbb\xbf \t\r\n").startswith(b"{"):
                     f.seek(0)
                     result = _has_narvy_marker(json.load(f))
+                elif head.lstrip().lower().startswith(b"<!doctype html"):
+                    # `narvy scan -o html` (narvy.html_report)
+                    result = b'<meta name="generator" content="Narvy CLI' in head
     except (OSError, ValueError, RecursionError):
         result = False
     _cache[real] = result

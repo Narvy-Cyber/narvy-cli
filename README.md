@@ -52,6 +52,43 @@ narvy doctor                          # check this machine
 - **Servers** (`host-audit`): over SSH.
 - **SBOM and CBOM** (`sbom`, `cbom`).
 
+## Baseline and ignore file
+
+On an existing project, gate only on new findings:
+
+```bash
+narvy scan . -o json -f narvy-results.json        # once, on the main branch
+narvy baseline create narvy-results.json          # writes .narvy-baseline.json, commit it
+narvy scan . --baseline .narvy-baseline.json --fail-on high
+```
+
+Findings already in the baseline are still reported but do not fail the
+build. Any earlier `-o json` report also works as `--baseline`. Moving code
+does not make a finding new; changing the flagged line does.
+
+Accepted findings go in `.narvyignore` at the root of the scanned folder (or
+`--ignore-file FILE`), one per line, reason required:
+
+```
+# rule_id              path_glob         reason
+weak-hash-create-hash  src/legacy/**    checksum only, not used for security
+*                      test/fixtures/** test data
+```
+
+Ignored findings are listed with their reason and do not count for
+`--fail-on`.
+
+## HTML report
+
+```bash
+narvy scan . -o html -f report.html
+```
+
+One self-contained file to hand over or print to PDF from a browser: summary
+by severity, what the scan did not cover, and each finding with its
+description, recommendation and location. Secret values are masked and paths
+are relative to the scanned folder.
+
 ## Your code stays local
 
 No account needed. Nothing is uploaded without `--upload` or `upload-all`.
