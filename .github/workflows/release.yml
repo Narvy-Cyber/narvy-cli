@@ -51,13 +51,13 @@ jobs:
           ls -l dist/
           sha256sum dist/*
 
-      - name: Private rules are not in the package
+      - name: Only public files are in the package
         run: |
           python - <<'PY'
-          import glob, tarfile, zipfile
+          import glob, re, tarfile, zipfile
           for p in glob.glob("dist/*"):
               names = zipfile.ZipFile(p).namelist() if p.endswith(".whl") else tarfile.open(p).getnames()
-              bad = [n for n in names if "_pro_rules" in n or "/tests/" in n or n.startswith("tests/")]
+              bad = [n for n in names if re.search(r"(^|/)(_[^_/][^/]*|private|tests)/", n)]
               assert not bad, (p, bad[:5])
           print("ok")
           PY

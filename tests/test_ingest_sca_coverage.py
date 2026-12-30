@@ -1,11 +1,4 @@
-"""`scan --upload` sends summary.sca_coverage (1.3.1).
-
-The platform closes dependency rows missing from an upload only when the
-ingest body says summary.sca_coverage == "complete"
-(website/security_task._sca_coverage_complete, read from routes.api_ingest:
-a string or {"status": ...}). No earlier CLI sent it, so a CLI upload never
-closed a fixed dependency. One status word, nothing else.
-"""
+"""`scan --upload` sends summary.sca_coverage."""
 import io
 import json
 
@@ -80,8 +73,6 @@ def test_none_without_a_manifest(tmp_path):
 def test_none_when_the_check_did_not_run(meta):
     assert cli_main._sca_coverage_word(meta) == "none"
 
-
-# ------------------------------------------------------------ what is sent
 
 def test_body_carries_one_status_word_in_summary(monkeypatch):
     seen = []

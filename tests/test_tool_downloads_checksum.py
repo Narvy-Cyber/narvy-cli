@@ -72,8 +72,6 @@ def _leftovers(parent):
     return [n for n in os.listdir(parent) if n.startswith((".dl-", ".inst-", ".old-"))]
 
 
-# --- install ---------------------------------------------------------------
-
 def test_matching_archive_is_installed_with_marker(tmp_path, monkeypatch):
     body = _zip_bytes({"bin/tool": b"#!/bin/sh\necho ok\n"})
     art = _art(body)
@@ -134,8 +132,6 @@ def test_post_extract_failure_aborts_install(tmp_path, monkeypatch):
     assert not os.path.exists(home)
 
 
-# --- legacy installs (CLI <= 1.3.9 wrote no marker) ---------------------------
-
 def test_legacy_install_is_adopted_only_when_its_files_match(tmp_path):
     home = tmp_path / "demo"
     (home / "bin").mkdir(parents=True)
@@ -184,8 +180,6 @@ def test_unverified_cached_jre_is_not_used(tmp_path, monkeypatch):
     monkeypatch.setattr(decompiler, "_download_jre", lambda notify=None: "fresh")
     assert decompiler.resolve_java_home() == "fresh"
 
-
-# --- the pins themselves ----------------------------------------------------
 
 _HEX64 = re.compile(r"^[0-9a-f]{64}$")
 
@@ -239,8 +233,6 @@ def test_unpinned_web_engine_build_is_refused(monkeypatch):
         web_engine_binary.web_engine_artifact()
 
 
-# --- end to end through decompile_apk ----------------------------------------
-
 def test_decomp_mismatch_fails_the_decompile_clearly(tmp_path, monkeypatch):
     monkeypatch.setattr(decompiler, "DECOMP_HOME", str(tmp_path / "tools" / "decompiler-1.5.0"))
     monkeypatch.setattr(decompiler, "DECOMP_BIN", str(tmp_path / "tools" / "decompiler-1.5.0" / "bin" / "decompiler"))
@@ -250,7 +242,7 @@ def test_decomp_mismatch_fails_the_decompile_clearly(tmp_path, monkeypatch):
                         lambda *a, **k: type("V", (), {"should_block": False, "message": ""})())
     _serve(monkeypatch, b"not the decompiler release")
     ran = []
-    monkeypatch.setattr(decompiler.subprocess, "run", lambda *a, **k: ran.append(a))
+    monkeypatch.setattr(decompiler, "run_tree", lambda *a, **k: ran.append(a))
     apk = tmp_path / "a.apk"
     apk.write_bytes(_zip_bytes({"classes.dex": b"dex\n035\x00"}))
     ok, err = decompiler.decompile_apk(str(apk), str(tmp_path / "out"))
@@ -287,8 +279,6 @@ def test_resolve_tools_hands_back_each_failure(monkeypatch):
     assert decomp == "/j" and isinstance(jre, tool_downloads.ChecksumMismatch)
 
 
-# --- tar extraction (regression: Java runtime JRE refused on Python 3.10.12) ------
-
 def _tgz_with_links(entries):
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w:gz") as t:
@@ -309,7 +299,6 @@ def _tgz_with_links(entries):
 
 
 def test_jre_layout_with_relative_legal_symlinks_installs(tmp_path, monkeypatch):
-    # Same shape as OpenJDK17U-jre_*_hotspot_17.0.21.1_2.tar.gz (148 such links).
     body = _tgz_with_links([
         ("jdk-17.0.21.1+2-jre/legal/java.base/LICENSE", "file", b"GPL"),
         ("jdk-17.0.21.1+2-jre/legal/jdk.internal.vm.compiler/LICENSE", "sym", "../java.base/LICENSE"),
@@ -401,9 +390,6 @@ def test_tar_entry_through_a_symlink_already_on_disk_is_refused(tmp_path):
     assert not (tmp_path / "evil").exists()
 
 
-# A link whose target goes through another link: lexically every target stays
-# inside, but x3 resolves three levels above the install dir and the hard
-# link then the file entry write through it.
 _LINK_TARGET_CHAIN = [
     ("a", "sym", "."), ("x1", "sym", "a/.."), ("x2", "sym", "x1/.."), ("x3", "sym", "x2/.."),
     ("h", "hard", "x3/.bashrc"), ("h", "file", b"pwned"),
@@ -419,7 +405,6 @@ def test_link_target_through_another_link_is_refused(tmp_path, monkeypatch, with
     tools = tmp_path / "d1" / "d2" / "tools"
     tools.mkdir(parents=True)
     home = tools / "jre"
-    # x3 resolves to d1 (staging dir -> tools -> d2 -> d1): an existing file there
     victim = tmp_path / "d1" / ".bashrc"
     victim.write_bytes(b"orig")
     with pytest.raises(RuntimeError):
@@ -464,11 +449,8 @@ def test_backslash_in_name_or_link_target_is_refused(tmp_path, monkeypatch, entr
 
 
 @pytest.mark.parametrize("entries", [
-    # APFS / NTFS are case-insensitive: "A" is the parent "a" there.
     [("A", "sym", "."), ("a/b", "sym", ".."), ("b/evil", "file", b"x")],
-    # NFD "é" and NFC "é" name the same directory on APFS.
     [("é", "sym", "."), ("é/b", "sym", ".."), ("b/evil", "file", b"x")],
-    # a link target crossing a link spelled in another case
     [("A", "sym", "."), ("x1", "sym", "a/..")],
 ])
 @pytest.mark.parametrize("with_filter", [True, False])

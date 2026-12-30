@@ -1,4 +1,4 @@
-"""Find `//` and `/* */` comment ranges in C-family source so regex rules skip commented-out code."""
+"""Find comments in C-family source."""
 from __future__ import annotations
 
 from typing import List
@@ -9,7 +9,7 @@ _ST_BLOCK = 2
 
 
 def build_comment_mask(content: str) -> List[bool]:
-    """Return mask where mask[i] is True iff content[i] is inside a comment."""
+    """mask[i] is True when content[i] is in a comment."""
     n = len(content)
     mask = [False] * n
     state = _ST_CODE
@@ -27,7 +27,7 @@ def build_comment_mask(content: str) -> List[bool]:
 
         if state == _ST_BLOCK:
             mask[i] = True
-            # Kotlin/Swift allow nested block comments.
+            # Kotlin and Swift nest block comments.
             if c == "/" and i + 1 < n and content[i + 1] == "*":
                 block_depth += 1
                 mask[i + 1] = True
@@ -57,14 +57,13 @@ def build_comment_mask(content: str) -> List[bool]:
                 i += 1
                 continue
 
-        # Swift raw string: optional leading '#'s then a quote.
+        # Swift raw string: #"..."#
         if c == "#":
             j = i
             while j < n and content[j] == "#":
                 j += 1
             hashes = j - i
             if hashes > 0 and j < n and content[j] == '"':
-                # Closing delimiter is '"' followed by `hashes` '#'.
                 closing = '"' + ("#" * hashes)
                 end = content.find(closing, j + 1)
                 if end == -1:
@@ -75,7 +74,6 @@ def build_comment_mask(content: str) -> List[bool]:
             i += 1
             continue
 
-        # Triple-quoted string (Swift multiline / Kotlin / Java text block).
         if c == '"' and content.startswith('"""', i):
             end = content.find('"""', i + 3)
             if end == -1:
@@ -84,7 +82,6 @@ def build_comment_mask(content: str) -> List[bool]:
                 i = end + 3
             continue
 
-        # Normal double/single-quoted string with backslash escapes.
         if c == '"' or c == "'":
             quote = c
             i += 1
@@ -97,7 +94,6 @@ def build_comment_mask(content: str) -> List[bool]:
                     i += 1
                     break
                 if cc == "\n":
-                    # Unterminated string: stop at newline.
                     break
                 i += 1
             continue
@@ -108,7 +104,7 @@ def build_comment_mask(content: str) -> List[bool]:
 
 
 def line_col_to_offset(content: str, line: int, col: int) -> int:
-    """Convert a 1-based Engine (line, col) to a 0-based char offset, -1 if out of range."""
+    """Zero-based offset, -1 if out of range."""
     if line < 1:
         return -1
     idx = 0

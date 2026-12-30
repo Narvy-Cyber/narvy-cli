@@ -1,5 +1,4 @@
 # Python security rules, authored by Narvy.
-# Injection, deserialization, SSRF, XSS, path traversal, weak crypto, secrets.
 
 rules:
 - id: narvy.python.injection.os-popen-concat.os-popen-concat
@@ -499,7 +498,7 @@ rules:
       - pattern: subprocess.call($SINK, ...)
       - pattern: subprocess.check_output($SINK, ...)
       - pattern: subprocess.check_call($SINK, ...)
-    # shell=True is subprocess-shell-true-with-var's case: one finding, not two.
+    # shell=True has its own rule: one finding, not two.
     - pattern-not: subprocess.$FN(..., shell=True, ...)
   pattern-sanitizers:
   - patterns:

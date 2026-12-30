@@ -1,9 +1,4 @@
-"""Flatten an AWS or GCP posture report into the findings `--upload` sends.
-
-Same shape and identity as the hosted Narvy service, so a CLI upload of an
-account lands on the same tracked findings as earlier hosted scans of it. Only finding text and resource names leave the machine:
-no raw API object, no credential.
-"""
+"""Turn an AWS or GCP report into the findings `--upload` sends."""
 
 from __future__ import annotations
 
@@ -71,8 +66,7 @@ _AWS_SKIP_KEYS = {
     "_general_recommendations",
 }
 
-# Raw-item fields naming the resource a check fired on: two findings of one
-# check on two resources stay two tracked findings.
+# Fields that tell two findings of one check apart.
 _IDENT_KEYS = ("GroupId", "OpenPorts", "Protocol", "CidrIp", "UserName", "PolicyName",
                "FunctionName", "BucketName", "DBInstanceIdentifier", "TableName",
                "ApiName", "StageName", "LogGroupName", "VpcId", "RouteTableId",
@@ -81,7 +75,6 @@ _IDENT_KEYS = ("GroupId", "OpenPorts", "Protocol", "CidrIp", "UserName", "Policy
                "DistributionId", "DetectorId", "TopicArn", "QueueUrl", "Region")
 
 
-# Same rule for GCP: one tracked finding per bucket / instance / role...
 _GCP_IDENT_KEYS = ("BucketName", "InstanceName", "ClusterName", "DatabaseName", "DatasetId",
                    "FunctionName", "NetworkName", "RoleName", "SecretName", "ServiceName",
                    "TopicName", "ApiName", "AppId", "JobName")

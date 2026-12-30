@@ -1,12 +1,4 @@
-"""Proof that an analysis writes nothing to disk and opens no network connection.
-
-The CLI runs in a child interpreter with a PEP 578 audit hook installed before
-the package is imported. The hook records every file open with a write/create
-flag, every filesystem mutation and every socket operation. The test also
-compares the content of the temp directory and the working directory before
-and after the run. The interpreter runs with -B so that Python's own bytecode
-cache is not mistaken for a write by the tool.
-"""
+"""Proof that an analysis writes nothing to disk and opens no network connection."""
 import json
 import os
 import subprocess
@@ -18,7 +10,6 @@ import pytest
 import builders as B
 import narvy.store_check as _pkg
 
-# Directory to put on PYTHONPATH so the child interpreter imports this package.
 IMPORT_ROOT = os.path.dirname(os.path.abspath(_pkg.__file__))
 for _ in range(_pkg.__name__.count(".") + 1):
     IMPORT_ROOT = os.path.dirname(IMPORT_ROOT)
@@ -104,11 +95,7 @@ def _assert_clean(report, before, after, new_in_cwd):
     net = [e for e in report["events"] if e[0] == "net"]
     assert writes == [], writes
     assert net == [], net
-    # The temp dir may change because of other processes on the machine; only
-    # entries that look like ours would matter, and there must be none.
     created = {p for p, _s, _m in after} - {p for p, _s, _m in before}
-    # Only new top-level entries can be ours: files appearing inside
-    # another process's temp folder are not.
     tmp = tempfile.gettempdir()
     created = {p for p in created if os.path.dirname(p) == tmp}
     assert not [p for p in created if "narvy" in p.lower() or "nsc" in os.path.basename(p).lower()], created

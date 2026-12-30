@@ -1,4 +1,4 @@
-"""Web-source mode: detection vs Android/iOS, real findings, --upload rejection."""
+"""Web source: detection against Android and iOS, real findings."""
 from __future__ import annotations
 
 import os
@@ -131,8 +131,6 @@ def test_web_source_scan_finds_real_command_injection_and_secret():
     assert "javascript" in result["stacks_detected"]
 
     if not result["findings"]:
-        # engine unavailable in this environment: stacks_detected still proved
-        # detection worked, so do not fail on an environment gap.
         return
 
     rule_ids = {f["rule_id"] for f in result["findings"]}
@@ -140,7 +138,7 @@ def test_web_source_scan_finds_real_command_injection_and_secret():
     assert "child-process-exec-concat" in rule_ids, (
         f"command-injection-shaped exec() call not flagged - got {rule_ids}"
     )
-    assert severities_by_rule.get("child-process-exec-concat") == "HIGH"  # engine ERROR -> HIGH, same mapping as narvy.io
+    assert severities_by_rule.get("child-process-exec-concat") == "HIGH"  # engine ERROR -> HIGH
     assert "aws-access-key-id" in rule_ids or "generic-high-entropy-assignment" in rule_ids, (
         f"hardcoded AWS-shaped secret not flagged - got {rule_ids}"
     )

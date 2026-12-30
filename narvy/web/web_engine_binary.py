@@ -1,4 +1,4 @@
-"""Resolve the web engine binary, downloading a pinned release if none on PATH."""
+"""Find the web engine, or download the pinned release."""
 
 import logging
 import os
@@ -20,7 +20,6 @@ WEB_ENGINE_PINS = externals.WEB_ENGINE_PINS
 
 
 def _release_asset_name() -> str:
-    """Release asset name for this OS and CPU."""
     machine = platform.machine().lower()
     if machine in ("x86_64", "amd64"):
         arch = "amd64"
@@ -76,7 +75,6 @@ def _download_web_engine(notify=None):
 
 
 def resolve_web_engine_binary(notify=None) -> str:
-    """Prefer the web engine on PATH, else download the pinned release to ~/.narvy/tools."""
     on_path = shutil.which(externals.WEB_ENGINE_EXE)
     if on_path:
         return on_path
@@ -87,7 +85,6 @@ def resolve_web_engine_binary(notify=None) -> str:
 
 
 def templates_dir() -> str:
-    """Where the engine installs its templates when none are found elsewhere."""
     return os.path.join(tool_state.path(tool_state.WEB_ENGINE), "templates")
 
 
@@ -97,7 +94,6 @@ def templates_config_path() -> str:
 
 
 def web_engine_env() -> dict:
-    """The engine's config and cache folders under Narvy's own, for its subprocess only."""
     env = os.environ.copy()
     state = tool_state.state_dir(tool_state.WEB_ENGINE)
     env.update(tool_state.xdg_env(state))
@@ -113,7 +109,7 @@ def verify_web_engine(web_engine_bin: str) -> str:
         )
     except Exception as e:
         raise RuntimeError(f"Could not run the web engine: {getattr(e, 'strerror', None) or type(e).__name__}")
-    # The web engine prints its version banner to stderr and exits 0.
+    # The version goes to stderr.
     out = (result.stdout or "") + (result.stderr or "")
     if result.returncode != 0 or not out.strip():
         raise RuntimeError(

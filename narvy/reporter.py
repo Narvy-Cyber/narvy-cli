@@ -4,8 +4,7 @@ from typing import Any, Callable, Dict, List, Optional
 from narvy import __version__
 from narvy.secret_output import sarif_secret_properties
 
-# Canonical SARIF severity mapping, shared by every emitter (scan + web/host/cloud).
-# level = SARIF's per-result rank; security-severity = GitHub/GitLab 0-10 code-scanning score.
+# SARIF level, and the 0-10 score GitHub and GitLab read.
 _SARIF_LEVEL_BY_SEV = {
     "critical": "error", "high": "error",
     "medium": "warning",
@@ -17,12 +16,10 @@ _SARIF_SECURITY_SEVERITY_BY_SEV = {
 
 
 def sarif_level(severity: str) -> str:
-    """SARIF result level (error/warning/note) for a finding severity."""
     return _SARIF_LEVEL_BY_SEV.get(str(severity or "").strip().lower(), "warning")
 
 
 def sarif_security_severity(severity: str) -> str:
-    """GitHub/GitLab code-scanning security-severity (0-10 string) for a finding severity."""
     return _SARIF_SECURITY_SEVERITY_BY_SEV.get(str(severity or "").strip().lower(), "0.0")
 
 
@@ -43,20 +40,24 @@ def generate_sarif_report(findings: List[Dict[str, Any]], rules: List[Dict[str, 
                           coverage_notes: List[str] = None,
                           result_extra: Optional[Callable[[Dict[str, Any]], Dict[str, Any]]] = None,
                           uri_for: Optional[Callable[[Any], str]] = None) -> Dict[str, Any]:
-    """Generate a SARIF v2.1.0 report. ``coverage_notes``: parts of the target
-    the scan did not analyse (Flutter Dart AOT, React Native bundles), written
-    as invocation notifications and run.properties.coverageNotes.
-    ``result_extra(finding)``: extra result keys (partialFingerprints,
-    baselineState, suppressions). ``uri_for(file_path)``: the artifact URI."""
+    """``result_extra(finding)`` gives extra result keys, ``uri_for(path)`` the artifact URI."""
     _SARIF_PRECISION = {"LOW": "low", "MEDIUM": "medium", "HIGH": "high"}
 
-    # SARIF's standard per-result field; properties.severity keeps our own label.
     _SARIF_LEVEL = {
         "CRITICAL": "error", "HIGH": "error",
         "MEDIUM": "warning",
         "LOW": "note", "INFO": "note",
     }
 
+    def _finding_texts(finding):
+        rule = by_rule.get(finding.get('rule_id')) or {}
+        details = finding.get('details') if isinstance(finding.get('details'), dict) else {}
+        fix = details.get('recommendation')
+        return {**({"title": finding['name']} if finding.get('name') not in (None, '', finding.get('rule_id'), rule.get('name')) else {}),
+                **({"recommendation": fix}
+                   if fix and fix != (rule.get('details') or {}).get('recommendation') else {})}
+
+    by_rule = {r['id']: r for r in rules}
     results = []
     for finding in findings:
         confidence = finding.get('confidence', 'MEDIUM')
@@ -65,8 +66,6 @@ def generate_sarif_report(findings: List[Dict[str, Any]], rules: List[Dict[str, 
             "ruleId": finding['rule_id'],
             "level": _SARIF_LEVEL.get(_sev, "warning"),
             "message": {
-                # A presented secret leads with its honest title ("Potential secret: ...
-                # (format match, not tested)"); every other finding keeps its description.
                 "text": (finding.get('title') if finding.get('secret_presentation')
                          and finding.get('title') else finding['details']['description'])
             },
@@ -76,7 +75,7 @@ def generate_sarif_report(findings: List[Dict[str, Any]], rules: List[Dict[str, 
                         "uri": uri_for(finding['file_path']) if uri_for else finding['file_path']
                     },
                     "region": {
-                        "startLine": finding.get('line', 1)
+                        "startLine": _line if isinstance(_line := finding.get('line'), int) and _line >= 1 else 1
                     }
                 }
             }],
@@ -96,6 +95,7 @@ def generate_sarif_report(findings: List[Dict[str, Any]], rules: List[Dict[str, 
                     "severityReasonText": finding.get('severity_reason_text', '')}
                    if finding.get('severity_reason') else {}),
                 **({"review": True} if finding.get('review') else {}),
+                **_finding_texts(finding),
             }
         })
         if result_extra:
@@ -144,12 +144,13 @@ def generate_sarif_report(findings: List[Dict[str, Any]], rules: List[Dict[str, 
                 "precision": _SARIF_PRECISION.get(rule_confidence, "medium"),
                 "problem.severity": rule.get('severity', 'UNKNOWN').lower(),
                 "security-severity": sarif_security_severity(_rule_sev),
+                **({"recommendation": rule['details']['recommendation']}
+                   if rule['details'].get('recommendation') else {}),
             }
         })
 
     if encrypted:
-        # GitHub's SARIF ingester resolves results[].ruleId against
-        # tool.driver.rules[].id, so the result above needs this descriptor.
+        # GitHub needs the rule of each result.
         tool_rules.append({
             "id": _FAIRPLAY_RULE_ID,
             "name": "FairPlayEncryptedBinaryPartialCoverage",
@@ -187,7 +188,6 @@ def generate_sarif_report(findings: List[Dict[str, Any]], rules: List[Dict[str, 
         notifications.append({"level": "note", "message": {"text": "Partial coverage: " + note}})
     if notifications:
         run["invocations"] = [{
-            # The invocation object's only required property (SARIF 2.1.0).
             "executionSuccessful": True,
             "toolExecutionNotifications": notifications,
         }]

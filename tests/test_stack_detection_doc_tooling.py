@@ -20,10 +20,8 @@ def _write(path: str, content: str) -> None:
 
 def test_php_project_with_sphinx_docs_is_not_python():
     with tempfile.TemporaryDirectory() as root:
-        # A PHP app with plenty of .php.
         for i in range(6):
             _write(os.path.join(root, "system", f"File{i}.php"), "<?php\n")
-        # A Sphinx user-guide tree whose only .py are doc tooling.
         _write(os.path.join(root, "user_guide_src", "source", "conf.py"), _SPHINX_CONF)
         _write(os.path.join(root, "user_guide_src", "cilexer", "setup.py"), "from setuptools import setup\n")
         _write(os.path.join(root, "user_guide_src", "cilexer", "cilexer.py"), "x = 1\n")
@@ -38,10 +36,8 @@ def test_php_project_with_sphinx_docs_is_not_python():
 
 def test_real_python_project_with_docs_still_detected():
     with tempfile.TemporaryDirectory() as root:
-        # A genuine Python app whose code is NOT under a doc dir.
         for i in range(6):
             _write(os.path.join(root, "app", f"mod{i}.py"), "x = 1\n")
-        # Plus a Sphinx docs/ tree.
         _write(os.path.join(root, "docs", "conf.py"), _SPHINX_CONF)
 
         ported, _ = w.detect_web_stacks(root)

@@ -1,8 +1,4 @@
-"""One-line hint when `narvy` was installed but its directory is not on PATH.
-
-Only used by `python -m narvy`: someone who typed `narvy` already has it on
-PATH. PATH is never changed for the user, the hint prints the command to run.
-"""
+"""Hint when `narvy` is installed but not on PATH."""
 from __future__ import annotations
 
 import os
@@ -21,12 +17,11 @@ def _launcher_names() -> List[str]:
 
 
 def _candidate_script_dirs() -> List[str]:
-    """Where pip may have written the `narvy` launcher for this interpreter."""
     dirs: List[str] = []
     schemes = [None]
     try:
         user_scheme = sysconfig.get_preferred_scheme("user")
-    except (AttributeError, KeyError):  # Python < 3.10 or a patched distro build
+    except (AttributeError, KeyError):  # Python < 3.10 or a patched build
         user_scheme = f"{os.name}_user"
     schemes.append(user_scheme)
     for scheme in schemes:
@@ -44,7 +39,7 @@ def _norm(path: str) -> str:
 
 
 def find_unlisted_scripts_dir(environ=None) -> Optional[str]:
-    """The directory holding the `narvy` launcher when it is not on PATH, else None."""
+    """None when it is on PATH."""
     environ = os.environ if environ is None else environ
     path_value = environ.get("PATH", "")
     if shutil.which("narvy", path=path_value):
@@ -60,7 +55,7 @@ def find_unlisted_scripts_dir(environ=None) -> Optional[str]:
 
 def hint_text(scripts_dir: str, platform: str = sys.platform) -> str:
     if platform == "win32":
-        ps_dir = scripts_dir.replace("'", "''")  # PowerShell single-quote escape
+        ps_dir = scripts_dir.replace("'", "''")  # PowerShell quote escape
         return (
             f"narvy: the `narvy` command was installed to {scripts_dir}, which is not on PATH. "
             "To add it for good, run in PowerShell: "
@@ -78,7 +73,7 @@ def hint_text(scripts_dir: str, platform: str = sys.platform) -> str:
 
 
 def maybe_print_path_hint() -> None:
-    """Print the hint once per machine, on an interactive terminal only. Never raises."""
+    """Once per machine, on a terminal only. Never raises."""
     try:
         if os.environ.get("NARVY_NO_PATH_HINT") or not sys.stderr.isatty():
             return

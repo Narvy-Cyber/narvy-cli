@@ -1,25 +1,10 @@
-# Narvy SAST for GitLab CI. Written by `narvy init-ci --gitlab`; edit freely.
-# Already have a .gitlab-ci.yml? Copy the narvy_sast and narvy_gate jobs below into it instead of overwriting.
-# gl-sast-report.json follows GitLab's SAST report schema and is declared under
-# artifacts:reports:sast: GitLab shows the findings in the merge request and the
-# pipeline Security tab (GitLab Ultimate; on Free and Premium it is a downloadable artifact).
-# GitLab reads a security report only from a job that succeeds, so narvy_sast
-# records the --fail-on exit code and narvy_gate fails the pipeline with it.
-# The dependency check downloads the vulnerability database (npm alone is about 220 MB).
-# GitLab caches only paths inside the project, so it lives in .narvy-vulndb/ (dot
-# folders are not scanned). GitLab has no date variable for a cache key: the key
-# is fixed and the CLI itself refreshes a copy older than 24 h, which this job
-# then saves back (when: always).
-# With a masked NARVY_TOKEN CI/CD variable (narvy.io > Profile > API Credentials),
-# --upload also sends the findings (never code) to your Narvy dashboard. Without
-# it, the scan stays local. A Community account includes 3 uploads; the next
-# --upload fails the pipeline (exit 4, HTTP 403), so set NARVY_TOKEN on a paid
-# account (Solo and up) for regular use.
-# Existing project: commit a baseline so only NEW findings fail the pipeline
-# (narvy scan . -o json -f narvy-results.json && narvy baseline create narvy-results.json),
-# then add `--baseline .narvy-baseline.json` to the narvy scan line. Accepted
-# findings go in .narvyignore (`rule_id path_glob reason`, one per line).
-#   - narvy scan . --output gitlab --file gl-sast-report.json --baseline .narvy-baseline.json ${NARVY_TOKEN:+--upload} --fail-on high || echo $? > narvy-exit-code
+# Narvy SAST for GitLab CI, from `narvy init-ci --gitlab`. Edit freely.
+# Already have a .gitlab-ci.yml? Copy the narvy_sast and narvy_gate jobs into it.
+# To send the findings (never code) to your dashboard, set a masked NARVY_TOKEN variable
+# (narvy.io > Profile > API Credentials). A Community account includes 3 uploads; the next one fails the pipeline.
+# To fail only on new findings, commit a baseline and add `--baseline .narvy-baseline.json` to the scan:
+#   narvy scan . -o json -f narvy-results.json && narvy baseline create narvy-results.json
+# Accepted findings go in .narvyignore (`rule_id path_glob reason`, one per line).
 stages:
   - test
 
@@ -47,6 +32,7 @@ narvy_sast:
       - narvy-exit-code
     expire_in: 1 week
 
+# GitLab reads the report only from a job that succeeds, so this one fails the pipeline.
 narvy_gate:
   stage: .post
   image: alpine:latest

@@ -1,7 +1,4 @@
-"""1.3.6: repository config-secret rules (.env, YAML, .properties) ported from
-narvy.io, on web, Android and iOS source scans, with no piece of a value in any
-output. Values are generated at run time; no assertion message carries one.
-"""
+"""Secrets in .env, YAML and .properties files, with no piece of a value in any output."""
 from __future__ import annotations
 
 import argparse
@@ -186,8 +183,6 @@ def test_no_piece_of_a_value_in_the_upload(project, monkeypatch):
 
 
 def test_web_scan_body_assignments_are_masked():
-    """A served body could keep `DB_PASSWORD=...` in clear because
-    mask_text only knows provider formats."""
     pw, tok, key = _mixed(14), _mixed(22), _mixed(18)
     body = ("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n"
             + json.dumps({"env": f"DB_PASSWORD={pw} NODE_ENV=production", "auth_token": tok})

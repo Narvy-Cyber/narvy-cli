@@ -18,7 +18,6 @@ def ipa_run(run, **kw):
     return run(B.ipa(**kw), ".ipa")
 
 
-# --------------------------------------------------------------- SDK version
 @pytest.mark.parametrize("sdk_name,plat,xcode,macho_sdk,status", [
     ("iphoneos26.0", "26.0", "2600", (26, 0), PASS),
     ("iphoneos18.2", "18.2", "1620", (18, 2), FAIL),
@@ -48,7 +47,6 @@ def test_sdk_version_before_2026_requirement(run):
     assert res["APPSTORE-SDK-VERSION"].status == PASS
 
 
-# --------------------------------------------------------------- minimum OS
 @pytest.mark.parametrize("mos,status", [("12.4", FAIL), ("13.0", PASS), ("17.0", PASS)])
 def test_min_os(run, mos, status):
     res, _ = ipa_run(run, info={"MinimumOSVersion": mos})
@@ -60,7 +58,6 @@ def test_min_os_not_enforced_before_2026_09_09(run):
     assert res["APPSTORE-MIN-OS"].status == NA
 
 
-# --------------------------------------------------------------- required reason APIs
 def test_rr_undeclared_in_app_binary(run):
     res, _ = ipa_run(run, executable=B.macho(imports=["_stat", "_mach_absolute_time"]))
     r = res["APPSTORE-REQUIRED-REASON-API"]
@@ -131,7 +128,6 @@ def test_rr_no_api_no_manifest(run):
     assert res["APPSTORE-REQUIRED-REASON-API"].status == PASS
 
 
-# --------------------------------------------------------------- privacy manifest validity
 def test_pm_absent_is_info(run):
     res, _ = ipa_run(run)
     r = res["APPSTORE-PRIVACY-MANIFEST"]
@@ -155,7 +151,6 @@ def test_pm_invalid(run, content):
     assert r.status == FAIL and r.severity == "warning"
 
 
-# --------------------------------------------------------------- listed SDKs
 def test_listed_sdk_without_manifest(run):
     res, _ = ipa_run(run, files=B.framework("Alamofire", B.macho()))
     r = res["APPSTORE-THIRD-PARTY-SDK"]
@@ -184,7 +179,6 @@ def test_listed_sdk_name_is_case_sensitive(run):
     assert res["APPSTORE-THIRD-PARTY-SDK"].status == NA
 
 
-# --------------------------------------------------------------- ATS
 def test_ats_arbitrary_loads(run):
     res, _ = ipa_run(run, info={"NSAppTransportSecurity": {"NSAllowsArbitraryLoads": True}})
     assert res["APPSTORE-ATS"].status == FAIL and res["APPSTORE-ATS"].severity == "warning"
@@ -216,7 +210,6 @@ def test_ats_in_extension(run):
     assert res["APPSTORE-ATS"].status == FAIL and "Ext.appex" in res["APPSTORE-ATS"].evidence[0].path
 
 
-# --------------------------------------------------------------- purpose strings
 def test_purpose_string_empty(run):
     res, _ = ipa_run(run, info={"NSCameraUsageDescription": "  "}, executable=B.macho(entitlements={}))
     r = res["APPSTORE-PURPOSE-STRINGS"]
@@ -247,7 +240,6 @@ def test_purpose_strings_unsigned_binary_not_determined(run):
     assert res["APPSTORE-PURPOSE-STRINGS"].status == ND
 
 
-# --------------------------------------------------------------- structure
 def test_ipa_without_app_is_input_error(tmp_path):
     import io
     import zipfile

@@ -1,24 +1,4 @@
-"""CycloneDX 1.6 SBOM from the dependencies the SCA pass already reads, with optional Ed25519 signing.
-
-Scope (stated in the SBOM itself):
-  * Source directory: npm, PyPI, Packagist, Go, RubyGems, crates.io, Maven/Gradle,
-    NuGet manifests and lockfiles, Pub (pubspec.lock), plus CocoaPods (Podfile.lock) and SwiftPM
-    (Package.resolved).
-  * APK/AAB: Maven coordinates the binary still carries (pom.properties,
-    *.version files, Gradle metadata, dex string constants).
-  * IPA: embedded third-party frameworks with a version in their Info.plist.
-  * No network: the SBOM is built offline. Vulnerabilities are not embedded;
-    `narvy scan` does the vulnerability lookup.
-  * Licenses only where recorded locally (package-lock.json v2/v3, installed node_modules,
-    composer.lock). Every other component has no license field.
-
-Signing follows JSF (JSON Signature Format), the scheme CycloneDX documents:
-the `signature` object sits at the document root, the signed bytes are the
-canonical JSON (RFC 8785 for this ASCII-keyed, float-free document) of the
-whole document with `signature.value` left out. The embedded public key proves
-the file was not changed since signing; it does not prove who signed it.
-Compare the key with one you trust (`narvy verify-sbom --public-key`).
-"""
+"""CycloneDX 1.6 SBOM, built offline, with optional Ed25519 signing (JSF)."""
 from __future__ import annotations
 
 import base64
@@ -37,10 +17,8 @@ SIGN_EXTRA_HINT = "pip install 'narvy-cli[sign]'"
 
 
 class SigningUnavailable(RuntimeError):
-    """The optional `cryptography` package is missing."""
+    pass
 
-
-# --------------------------------------------------------------------------- purl
 
 _PURL_TYPE = {
     "npm": "npm",
@@ -62,7 +40,7 @@ def _q(part: str) -> str:
 
 
 def purl(ecosystem: str, name: str, version: str, namespace_hint: Optional[str] = None) -> Optional[str]:
-    """Package URL per the purl spec, or None for an ecosystem it has no type for."""
+    """None for an ecosystem without a type."""
     ptype = _PURL_TYPE.get(ecosystem)
     if not ptype or not name:
         return None
@@ -91,10 +69,8 @@ def purl(ecosystem: str, name: str, version: str, namespace_hint: Optional[str] 
     return f"pkg:{ptype}/{_q(name)}{ver}"
 
 
-# --------------------------------------------------------------------------- collection
-
 def _license_index(source_dir: str) -> Dict[Tuple[str, str, str], List[str]]:
-    """(ecosystem, name, version) -> license ids, read from lockfiles that record them."""
+    """(ecosystem, name, version) -> license ids."""
     from .sca import web_deps
 
     out: Dict[Tuple[str, str, str], List[str]] = {}
@@ -111,7 +87,6 @@ def _license_index(source_dir: str) -> Dict[Tuple[str, str, str], List[str]]:
             lic = meta.get("license")
             if name and meta.get("version") and isinstance(lic, str) and lic.strip():
                 out[("npm", name, str(meta["version"]))] = [lic.strip()]
-    # Installed npm packages: node_modules/<name>/package.json next to each manifest.
     roots = {os.path.dirname(p) for p in web_deps._walk_manifests(source_dir, lambda f: f == "package.json")}
     roots.add(source_dir)
     for root in sorted(roots):
@@ -185,7 +160,7 @@ def _component(ecosystem: str, name: str, version: str, source: str,
 
 
 def _license_entry(lic: str) -> Dict[str, Any]:
-    # SPDX expressions with operators go in `expression`; a bare id or name in `license`.
+    # SPDX expressions go in `expression`, a bare id in `license`.
     if any(op in lic for op in (" OR ", " AND ", " WITH ", "(")):
         return {"expression": lic}
     return {"license": {"id": lic}} if _looks_spdx_id(lic) else {"license": {"name": lic}}
@@ -197,7 +172,6 @@ def _looks_spdx_id(lic: str) -> bool:
 
 
 def collect_components(target: str) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
-    """Components plus a scope description for a source directory, APK/AAB or IPA."""
     from .sca import android_deps, ios_deps, web_deps
 
     lower = target.lower()
@@ -229,7 +203,6 @@ def collect_components(target: str) -> Tuple[List[Dict[str, Any]], Dict[str, Any
     else:
         raise ValueError("SBOM needs a source directory, an .apk/.aab or an .ipa")
 
-    # One component per bom-ref (the same pod can come from Podfile.lock and Package.resolved).
     seen = set()
     unique = []
     for c in comps:
@@ -284,10 +257,8 @@ def build_sbom(target: str) -> Dict[str, Any]:
     }
 
 
-# --------------------------------------------------------------------------- signing (JSF / Ed25519)
-
 def canonical_json(obj: Any) -> bytes:
-    """RFC 8785 canonical form for documents with ASCII keys and no floats (what Narvy emits)."""
+    """RFC 8785, for documents with ASCII keys and no floats."""
     _reject_floats(obj)
     return json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
 
@@ -315,7 +286,7 @@ def _crypto():
     try:
         from cryptography.hazmat.primitives import serialization
         from cryptography.hazmat.primitives.asymmetric import ed25519
-    except ImportError as e:  # pragma: no cover - exercised by the CLI message test
+    except ImportError as e:  # pragma: no cover
         raise SigningUnavailable(f"Signing needs the optional 'cryptography' package: {SIGN_EXTRA_HINT}") from e
     return serialization, ed25519
 
@@ -347,7 +318,7 @@ def sign_document(doc: Dict[str, Any], private_key) -> Dict[str, Any]:
 
 
 def verify_document(doc: Dict[str, Any], trusted_public_key_path: Optional[str] = None) -> Tuple[bool, str]:
-    """(ok, reason). Checks the JSF Ed25519 signature; with a trusted key, also that it is that key."""
+    """(ok, reason)."""
     serialization, ed25519 = _crypto()
     sig = doc.get("signature")
     if not isinstance(sig, dict) or "value" not in sig:

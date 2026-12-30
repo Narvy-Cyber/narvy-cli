@@ -1,9 +1,4 @@
-"""`narvy scan app.apk|app.ipa --upload` sends the binary's package id.
-
-The server (cli_ingest.ingest_package_id) joins the CLI result to the App a
-web upload of the same binary created. Only `package_id` is new in the body,
-only for binary scans, and only a dotted id: source scans send nothing new.
-"""
+"""`narvy scan app.apk|app.ipa --upload` sends the binary's package id."""
 import io
 import os
 import plistlib
@@ -42,8 +37,6 @@ def _stub_android_engines(monkeypatch, manifest_rel):
                         lambda p: ([], [], {"arch_analyzed": None, "binparse_available": False}))
 
 
-# ------------------------------------------------------------ extraction
-
 @pytest.mark.parametrize("manifest_rel", [
     "resources/AndroidManifest.xml",                       # .apk
     "resources/base/manifest/AndroidManifest.xml",         # .aab
@@ -66,7 +59,6 @@ def test_ipa_bundle_id_read_from_info_plist(tmp_path):
     if not binary_analyzer.BINPARSE_AVAILABLE:
         pytest.skip("binparse not installed")
     ipa = tmp_path / "Shop.ipa"
-    # No executable in the archive: analysis stops, the bundle id was already read.
     _ipa(ipa, {"CFBundleIdentifier": "com.acme.shop.ios", "CFBundleExecutable": "Shop"})
     result = binary_analyzer.analyze_ipa(str(ipa))
     assert result["bundle_id"] == "com.acme.shop.ios"
@@ -83,8 +75,6 @@ def test_ios_binary_scan_meta_carries_the_bundle_id(monkeypatch):
     _, _, meta = cli_main._run_ios_binary_scan("/nonexistent/Shop.ipa")
     assert meta["package_id"] == "com.acme.shop.ios"
 
-
-# ------------------------------------------------------------ what is sent
 
 def _capture_ingest(monkeypatch):
     monkeypatch.setattr(cli_main.auth, "load_credentials", lambda: {"token": "t", "plan": "titan"})

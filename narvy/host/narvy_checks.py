@@ -1,4 +1,4 @@
-"""Extra host exposure checks (open data services, metadata, containers, web-root leaks)."""
+"""Extra host checks: open data services, metadata, containers, web-root leaks."""
 
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ class Probe:
     out: str
 
 
-# None means the transport failed; a check treats it as no evidence, never a finding.
+# None = the command could not run: no evidence, never a finding.
 RunFn = Callable[[str], Optional[Probe]]
 
 
@@ -34,7 +34,6 @@ def _stdout(run: RunFn, cmd: str) -> str:
 
 
 def _host_port(local: str) -> Optional[tuple]:
-    """Split an ``ss``/``netstat`` local-address token into (host, port)."""
     a = (local or "").strip()
     if not a:
         return None
@@ -66,7 +65,6 @@ def _is_loopback(host: str) -> bool:
 
 
 def _is_exposed(host: str) -> bool:
-    """True when a listener binds anything other than pure loopback."""
     h = (host or "").strip()
     if _is_loopback(h):
         return False
@@ -74,7 +72,6 @@ def _is_exposed(host: str) -> bool:
 
 
 def parse_listeners(text: str) -> List[Dict[str, object]]:
-    """Parse ``ss -H -tlnp`` or ``netstat -tlnp`` into {proto,host,port,process,exposed} rows."""
     rows: List[Dict[str, object]] = []
     for raw in (text or "").splitlines():
         line = raw.strip()
@@ -88,14 +85,14 @@ def parse_listeners(text: str) -> List[Dict[str, object]]:
         proc = ""
         proto = "tcp"
         if low.startswith("tcp") or low.startswith("udp"):
-            # netstat: proto recvq sendq local foreign state pid/name
+            # proto recvq sendq local foreign state pid/name
             proto = parts[0]
             if len(parts) >= 4:
                 local = parts[3]
             if len(parts) >= 7:
                 proc = parts[6]
         else:
-            # ss -H: State Recv-Q Send-Q Local Peer [Process]
+            # State Recv-Q Send-Q Local Peer [Process]
             if len(parts) >= 4:
                 local = parts[3]
             if len(parts) >= 6:
@@ -120,7 +117,6 @@ def _f(control_id: str, title: str, severity: str, category: str,
        description: str, remediation: str, *, cwe: str = "", cis: str = "",
        location: str = "", discriminator: str = "",
        confidence: str = "HIGH") -> Dict[str, object]:
-    """Build a finding in the shape report.normalize expects."""
     return {
         "engine": NARVY_ENGINE,
         "test_id": control_id,
@@ -139,7 +135,7 @@ def _f(control_id: str, title: str, severity: str, category: str,
     }
 
 
-# Names that look secret but are shipped as templates -> never a real secret.
+# Templates, not secrets.
 _SECRET_NAME_ALLOW = re.compile(
     r"\.(example|sample|template|dist|def|md)$|(^|/)\.env\.(example|sample|template|dist)$",
     re.I,
@@ -149,7 +145,6 @@ _SECRET_ROOTS = "/home /root /var/www /srv /opt /etc/secrets /etc/nginx /run/sec
 
 
 def check_secrets_on_disk(run: RunFn) -> List[Dict[str, object]]:
-    """Flag world-readable secret material on disk (.env, credentials, private keys, DB dumps)."""
     names = (
         r"-name '.env' -o -name '.env.*' -o -name 'credentials' "
         r"-o -name 'id_rsa' -o -name 'id_dsa' -o -name 'id_ecdsa' "
@@ -157,7 +152,7 @@ def check_secrets_on_disk(run: RunFn) -> List[Dict[str, object]]:
         r"-o -name '*.p12' -o -name '*.pfx' -o -name '*.sql' -o -name '*.sql.gz' "
         r"-o -name '*.dump' -o -name '*.bak'"
     )
-    # No outer `sh -c "..."` wrapper: ssh_exec already hands this to one shell; wrapping would expand $f early.
+    # No outer `sh -c "..."`: it would expand $f too early.
     cmd = (
         "find " + _SECRET_ROOTS + " -maxdepth 5 -type f -perm /004 "
         "\\( " + names + " \\) 2>/dev/null | while IFS= read -r f; do "
@@ -248,7 +243,7 @@ def _listener_text(run: RunFn) -> str:
 
 
 def _redis_noauth(run: RunFn, port: int) -> Optional[bool]:
-    """True if redis answers PING without auth, False if auth required, None if unknown."""
+    """None if unknown."""
     resp = _tcp_probe(run, port, "PING\\r\\n")
     if resp is None:
         return None
@@ -273,7 +268,7 @@ def _memcached_noauth(run: RunFn, port: int) -> Optional[bool]:
 
 
 def _http_json_noauth(run: RunFn, port: int, path: str) -> Optional[bool]:
-    """GET path on 127.0.0.1:port; True=200 (open), False=401/403 (secured)."""
+    """True = open, False = secured."""
     code = _stdout(
         run,
         f"curl -s -m 3 -o /dev/null -w '%{{http_code}}' "
@@ -290,7 +285,7 @@ def _http_json_noauth(run: RunFn, port: int, path: str) -> Optional[bool]:
 
 
 def _tcp_probe(run: RunFn, port: int, payload: str) -> Optional[str]:
-    """Send payload to 127.0.0.1:port over bash /dev/tcp; None when /dev/tcp is unavailable."""
+    """None when /dev/tcp is unavailable."""
     cmd = (
         "bash -c 'exec 3<>/dev/tcp/127.0.0.1/%d 2>/dev/null || exit 7; "
         "printf \"%s\" >&3; head -c 256 <&3; exec 3>&-' 2>/dev/null"
@@ -305,7 +300,6 @@ def _tcp_probe(run: RunFn, port: int, payload: str) -> Optional[str]:
 
 
 def _mongo_noauth(run: RunFn) -> Optional[bool]:
-    """False if mongod.conf enables authorization, True if it is present and disabled."""
     out = _stdout(run, "cat /etc/mongod.conf /etc/mongodb.conf 2>/dev/null")
     if not out.strip():
         return None
@@ -317,7 +311,6 @@ def _mongo_noauth(run: RunFn) -> Optional[bool]:
 
 
 def _postgres_trust(run: RunFn) -> List[str]:
-    """Return non-local pg_hba.conf entries using 'trust' (password-less) auth."""
     out = _stdout(
         run,
         "cat /etc/postgresql/*/main/pg_hba.conf "
@@ -344,7 +337,6 @@ def _postgres_trust(run: RunFn) -> List[str]:
 
 
 def check_unauth_data_services(run: RunFn) -> List[Dict[str, object]]:
-    """Flag data stores reachable off loopback AND accepting no-auth access; unknown or secured produces nothing."""
     rows = parse_listeners(_listener_text(run))
     findings: List[Dict[str, object]] = []
     flagged_ports = set()
@@ -422,10 +414,9 @@ def _http_code(run: RunFn, cmd_url: str, headers: str = "") -> Optional[int]:
 
 
 def check_imds_exposure(run: RunFn) -> List[Dict[str, object]]:
-    """Flag a reachable cloud metadata endpoint (AWS IMDSv1 / GCP) serving data without a token; IMDSv2 stays quiet."""
     findings: List[Dict[str, object]] = []
     aws_base = "http://169.254.169.254/latest/meta-data/"
-    # Token-less GET: 200 => IMDSv1 open; 401 => IMDSv2 enforced; else absent.
+    # 200 = IMDSv1 open, 401 = IMDSv2 enforced.
     v1 = _http_code(run, aws_base)
     if v1 == 200:
         role = _stdout(
@@ -496,10 +487,8 @@ def check_imds_exposure(run: RunFn) -> List[Dict[str, object]]:
 
 
 def check_container_posture(run: RunFn) -> List[Dict[str, object]]:
-    """Flag Docker exposure: world-accessible socket, TCP daemon off loopback, privileged/host-net containers."""
     findings: List[Dict[str, object]] = []
 
-    # Socket permissions.
     sock = _stdout(
         run,
         "stat -c '%a %U %G' /var/run/docker.sock /run/docker.sock 2>/dev/null",
@@ -535,7 +524,6 @@ def check_container_posture(run: RunFn) -> List[Dict[str, object]]:
             ))
             break
 
-    # dockerd on TCP off loopback.
     rows = parse_listeners(_listener_text(run))
     for row in rows:
         port = int(row["port"])
@@ -567,7 +555,6 @@ def check_container_posture(run: RunFn) -> List[Dict[str, object]]:
             discriminator=f"narvy.host.container_posture:tcp{port}",
         ))
 
-    # Privileged / host-network containers.
     ids = _stdout(run, "docker ps -q 2>/dev/null").strip().split()
     if ids:
         insp = _stdout(
@@ -639,7 +626,6 @@ _WEB_ROOT_CANDIDATES = (
 
 def _discover_web_roots(run: RunFn) -> List[str]:
     roots = set()
-    # nginx `root` directives.
     ng = _stdout(
         run,
         "grep -rhoE '^[[:space:]]*root[[:space:]]+[^;]+;' /etc/nginx 2>/dev/null",
@@ -648,7 +634,6 @@ def _discover_web_roots(run: RunFn) -> List[str]:
         m = re.search(r"root\s+([^;]+);", line)
         if m:
             roots.add(m.group(1).strip().strip('"').strip("'"))
-    # apache DocumentRoot.
     ap = _stdout(
         run,
         "grep -rhoiE 'DocumentRoot[[:space:]]+\"?[^\"]+\"?' "
@@ -664,7 +649,6 @@ def _discover_web_roots(run: RunFn) -> List[str]:
 
 
 def check_exposed_vcs_web_root(run: RunFn) -> List[Dict[str, object]]:
-    """Flag a ``.git/`` repo (needs ``.git/HEAD``), ``.env``, swap files, ``*.bak`` or SQL dumps under a detected web root."""
     findings: List[Dict[str, object]] = []
     roots = _discover_web_roots(run)
     if not roots:
@@ -741,7 +725,6 @@ def check_exposed_vcs_web_root(run: RunFn) -> List[Dict[str, object]]:
 
 
 def _shq(s: str) -> str:
-    """Minimal single-quote shell-quoting for a discovered path."""
     return "'" + str(s).replace("'", "'\\''") + "'"
 
 
@@ -757,7 +740,7 @@ NARVY_HOST_CHECK_COUNT = len(ALL_CHECKS)
 
 
 def run_checks(run: RunFn) -> List[Dict[str, object]]:
-    """Run every host check; one failing check never sinks the others."""
+    """One failing check never stops the others."""
     findings: List[Dict[str, object]] = []
     for check in ALL_CHECKS:
         try:
@@ -769,7 +752,6 @@ def run_checks(run: RunFn) -> List[Dict[str, object]]:
 
 
 def build_ssh_runner(conn, prefix: str) -> RunFn:
-    """Build a probe runner executing commands on `conn` over SSH with `prefix` (e.g. ``sudo -n ``)."""
     from .ssh_exec import ssh_exec, SSHExecError
 
     def run(cmd: str) -> Optional[Probe]:
@@ -783,5 +765,4 @@ def build_ssh_runner(conn, prefix: str) -> RunFn:
 
 
 def run_narvy_host_checks(conn, prefix: str) -> List[Dict[str, object]]:
-    """Run the host checks against a live host."""
     return run_checks(build_ssh_runner(conn, prefix))

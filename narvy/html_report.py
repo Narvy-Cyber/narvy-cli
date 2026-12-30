@@ -1,10 +1,4 @@
-"""`narvy scan -o html`: one self-contained HTML file to hand over or print.
-
-Built from the JSON report, so it carries exactly the same masked secret
-values and relative paths. Inline CSS only: no script, no external fetch.
-Every value from the scan is escaped (finding text comes from the scanned
-code and can hold markup).
-"""
+"""`narvy scan -o html`: one self-contained page. Every value is escaped."""
 from __future__ import annotations
 
 import html
@@ -101,7 +95,6 @@ def _finding_block(f: Dict[str, Any], show_state: bool) -> str:
 
 def render(report: Dict[str, Any], coverage_lines: Optional[List[str]] = None,
            generated_at: Optional[datetime] = None) -> str:
-    """The HTML document for a JSON scan report (see main._scan_to_json)."""
     when = (generated_at or datetime.now(timezone.utc)).strftime("%Y-%m-%d %H:%M UTC")
     findings = [f for f in report.get("findings") or [] if isinstance(f, dict)]
     shown = sorted((f for f in findings if not f.get("ignored")), key=_sort_key)
@@ -128,6 +121,9 @@ def render(report: Dict[str, Any], coverage_lines: Optional[List[str]] = None,
         f"<span>Scan type: {_e(report.get('scan_mode'))}</span>"
         f"<span>{_e(GENERATOR)} {_e(report.get('version'))}</span></p>",
         "<h2>Summary</h2>",
+        *(['<p class="notice"><strong>Incomplete scan: this is not a clean result.</strong> '
+           "Part of the target was not analysed, see Coverage.</p>"]
+          if summary.get("scan_status") == "incomplete" else []),
         '<table class="counts"><tr>'
         + "".join(f'<th>{_e(s.title())}</th>' for s in _SEV_ORDER)
         + ("<th>Other</th>" if counts.get("OTHER") else "")

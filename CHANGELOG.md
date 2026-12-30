@@ -4,6 +4,40 @@ All notable changes to this project are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.3.22] - 2026-12-30
+
+### Before you upgrade
+
+- `--fail-on high` no longer fails on libraries needed only for development, on exported activities and receivers, `allowBackup` or RSA with PKCS#1 v1.5 padding. It can now fail on Kotlin code that accepts any TLS certificate or uses a constant AES key, and on known secrets in Dart files.
+- An older baseline still works, but can show new alerts: more Gradle files and npm aliases are read, and a line with both RSA and AES in ECB mode has two findings.
+- JSON: `summary.premium_checks_not_run` is now `summary.checks_not_run`. For a repository with several apps, `summary.structural_coverage.status` is now `partial`.
+- `--upload`: when a library with a published advisory has no version to look up, the dashboard keeps your dependency alerts open instead of closing them.
+
+### Added
+
+- Dart files are checked for known secret formats. The rest of the Dart code is not analysed.
+- `--on-type-mismatch new|replace`: with `--upload`, what to do when the app holds another type of project.
+- JSON: `summary.scan_status` and `summary.coverage_notes`. SARIF: `scanStatus` and `notCovered`.
+- An entry of the ignore file that has no effect is named, and `--upload` says how many ignored findings arrive as open on the dashboard.
+
+### Changed
+
+- Libraries needed only for development are Low and say why: npm, yarn, pnpm, Poetry, Gradle and Go test modules.
+- When a library has several advisories, the version advised closes them all if there is one.
+- A scan that did not read everything says so in every report and names what is missing: files with no rules (Terraform, Dockerfile...) when they are a large part of the project, other apps, or more than 20% of the libraries with no version to look up. Exit codes do not change.
+- "Binary Missing Code Signature" is Medium. "Missing Stack Canary" is Low on a Rust library. RSA is no longer reported as ECB.
+
+### Fixed
+
+- Go: `replace` lines of go.mod are applied. A library replaced by a folder or a fork is named as not checked. Imports written on one line, `import ("a"; "b")`, are read.
+- Gradle: `releaseImplementation` and other variants, and `group:, name:, version:`, are now checked. npm: aliases of `package-lock.json` too.
+- Kotlin: a TrustManager or HostnameVerifier that accepts everything, and a WebView open to all origins from local files, were only found in Java.
+- Fewer false alerts: `http://` names of XML formats in Swift and Objective-C, RELRO and stack canary on the Dart library of Flutter.
+- APK: a library with "test" inside its name, such as `attestation`, is now checked.
+- Dependency findings point to the right line. GitLab may show them once as new.
+- CBOM: each entry shows the algorithm found, no longer the whole source line, which could hold a key.
+- Reports no longer contain an absolute local path, and Ctrl-C stops every tool and removes the temporary files.
+
 ## [1.3.21] - 2026-12-19
 
 ### Added

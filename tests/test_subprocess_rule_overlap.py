@@ -1,5 +1,4 @@
-"""A request value in a shell=True subprocess call is one finding
-(subprocess-shell-true-with-var), not also subprocess-list-arg-tainted."""
+"""A request value in a shell=True subprocess call is one finding."""
 import json
 import os
 import subprocess

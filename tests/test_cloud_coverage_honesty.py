@@ -1,11 +1,4 @@
-"""cloud-scan never reports a check that errored as clean (1.3.1).
-
-1.3.0 swallowed every WAF ClientError (regional and global), the per-bucket S3
-ACL errors, the per-user CIS 1.2 MFA errors and the CIS 1.3 credential report
-errors: the payload said `coverage: complete, checks_skipped: 0` while those
-checks had not run. Here WAF answers HTTP 500 through moto and the scan must
-say partial, name the WAF checks, and `--fail-on` must exit 2.
-"""
+"""narvy cloud-scan never reports a check that errored as clean."""
 
 import json
 import sys
@@ -31,7 +24,6 @@ def aws_env(monkeypatch, tmp_path):
     monkeypatch.setenv("AWS_ACCESS_KEY_ID", "AKIAZZTEST0000000000")
     monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "test-secret")
     monkeypatch.setenv("AWS_DEFAULT_REGION", "us-east-1")
-    # One attempt: a 500 is retryable and botocore would back off 5 times.
     monkeypatch.setenv("AWS_MAX_ATTEMPTS", "1")
     monkeypatch.setattr(aws_scan.time, "sleep", lambda s: None)
 
@@ -48,8 +40,6 @@ class _Raw:
 
 
 def _waf_answers(monkeypatch, status, body):
-    """Every WAF classic call (regional and global) answers `status` / `body`.
-    moto does not implement WAF classic, so the healthy case is stubbed too."""
     from botocore.awsrequest import AWSResponse
 
     real_client = aws_scan._boto3_client
@@ -85,8 +75,6 @@ def test_waf_answering_500_is_partial_coverage_not_clean(aws_env, monkeypatch):
 
 @mock_aws
 def test_healthy_waf_adds_no_gap(aws_env, monkeypatch):
-    """Control: the same account with WAF answering 200 has no WAF gap, so the
-    gap above comes from the 500 and nothing else."""
     _waf_answers(monkeypatch, 200, _EMPTY_WAF)
     report = aws_scan.analyze_aws_security(region="us-east-1")
     assert not [e for e in report["coverage"]["errors"] if "waf" in e], report["coverage"]
@@ -105,9 +93,6 @@ def test_global_waf_gap_counts_once_across_regions(aws_env, monkeypatch):
 
 @mock_aws
 def test_fail_on_exits_2_when_waf_did_not_run(aws_env, monkeypatch, tmp_path):
-    """End to end through the CLI: nothing breaches --fail-on critical, but WAF
-    did not run, so the gate exits 2 (EXIT_COVERAGE), as documented."""
-    # A fresh moto account has no AWS Config recorder (a Critical finding).
     boto3.client("config", region_name="us-east-1").put_configuration_recorder(ConfigurationRecorder={
         "name": "default", "roleARN": "arn:aws:iam::123456789012:role/config",
         "recordingGroup": {"allSupported": True, "includeGlobalResourceTypes": True}})

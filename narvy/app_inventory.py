@@ -1,22 +1,4 @@
-"""The apps of a source repository, and which one a scan analyses.
-
-Same rule as the hosted engine (narvy.io source scans): one scan analyses ONE
-app.
-
-* A cross-platform app (React Native, Capacitor, Cordova, Flutter) is one app:
-  its JS / Dart code and its native android/ and ios/ shells are analysed
-  together.
-* A repository holding two distinct apps (a web app and an iOS app, a native
-  Android app and a React Native app...) is two apps: the scan analyses the
-  app it was pointed at (or the one its detected mode selects) and prints a
-  note naming every other app, which is not analysed and whose findings are
-  dropped. Scan the other app with its own `narvy scan <dir>`.
-* A Gemfile / package.json that only pins build tooling (fastlane,
-  CocoaPods, eslint) is not a web app: an iOS repo with a tooling Gemfile at
-  the root and its Xcode projects in sub-folders is an iOS repo.
-
-Pure filesystem reads, no network, never raises to the caller.
-"""
+"""Find the apps of a repository and pick the one to scan."""
 from __future__ import annotations
 
 import json
@@ -24,21 +6,17 @@ import os
 import re
 from typing import Dict, List, Optional, Tuple
 
-# Folders that never hold an app of the repository: vendored code and caches.
+# Vendored code and caches.
 _PRUNE_ALWAYS = frozenset((
     "node_modules", "Pods", "Carthage", "vendor", "DerivedData", ".gradle", "__pycache__",
     "venv", ".venv", ".build",
 ))
-# Folders usually holding build output or generated trees (Cordova platforms/,
-# plugins/, www/). Skipped unless they hold an app identity themselves (an
-# applicationId, an Xcode / XcodeGen project, a web app's package.json): a real
-# app kept in www/ or build/ is still an app of the repository.
+# Build output, skipped unless it holds a real app.
 _PRUNE_UNLESS_APP = frozenset((
     "build", "dist", "platforms", "plugins", "www", "coverage", "target", "fastlane", "out",
 ))
 _PRUNE = _PRUNE_ALWAYS | _PRUNE_UNLESS_APP
-# Sample / doc / test trees: an Xcode project or a package.json there is an
-# example, not a product app (an SDK repo with an example/ iOS app is the SDK).
+# Sample, doc and test trees.
 NON_PRODUCT_DIR_RE = re.compile(
     r"^(examples?|samples?|demos?|docs?|documentation|tests?|fixtures?|test[-_]?fixtures?|testdata|"
     r"benchmarks?|third[-_]?party|external|deps)$",
@@ -51,7 +29,6 @@ _IOS_MARKER_PRUNE = frozenset((
 
 FW_LABELS = {"react_native": "React Native", "capacitor": "Capacitor",
              "cordova": "Cordova", "flutter": "Flutter", "kmp": "Kotlin Multiplatform"}
-# The app kinds a scan mode analyses.
 KIND_OK = {"web-source": ("web", "hybrid"), "android-source": ("android", "hybrid", "kmp"),
            "ios-source": ("ios", "hybrid", "kmp")}
 
@@ -61,8 +38,6 @@ _KMP_PLUGIN_RE = re.compile(
     r"|kotlin-multiplatform|kotlinMultiplatform")
 _PY_WEB_RE = re.compile(
     r"\b(flask|django|fastapi|tornado|pyramid|bottle|aiohttp|sanic|starlette|falcon)\b", re.I)
-# A web APP (server or browser front-end), not a UI library: "react" / "vue"
-# alone are shared component packages of a monorepo.
 _NODE_WEB_DEPS = frozenset((
     "express", "koa", "fastify", "@nestjs/core", "hapi", "@hapi/hapi", "next", "nuxt",
     "react-dom", "@angular/core", "@sveltejs/kit", "sails", "loopback",
@@ -99,9 +74,7 @@ def _package_deps(d: str) -> Tuple[Dict, Dict]:
 
 
 def hybrid_framework(d: str) -> Optional[str]:
-    """The cross-platform framework of the app at ``d``, or None. React Native
-    needs react-native / expo in `dependencies` (a library lists it only in
-    peer / dev dependencies)."""
+    """React Native counts only from `dependencies`: a library lists it as a peer or dev dependency."""
     j = os.path.join
     if os.path.isfile(j(d, "package.json")):
         deps, dev = _package_deps(d)
@@ -126,8 +99,6 @@ def hybrid_framework(d: str) -> Optional[str]:
 
 
 def is_rails_app(d: str) -> bool:
-    """A Ruby web application, as opposed to a Gemfile that only pins build
-    tooling (fastlane, CocoaPods, danger)."""
     j = os.path.join
     if os.path.exists(j(d, "config", "routes.rb")) and os.path.isdir(j(d, "app")):
         return True
@@ -135,7 +106,6 @@ def is_rails_app(d: str) -> bool:
 
 
 def has_real_web_app(d: str) -> bool:
-    """A web application lives at ``d`` (strong markers, never a file count)."""
     j = os.path.join
     if is_rails_app(d):
         return True
@@ -147,14 +117,11 @@ def has_real_web_app(d: str) -> bool:
               "app.py", "main.py", "wsgi.py", "asgi.py"):
         if _PY_WEB_RE.search(_read(j(d, f))):
             return True
-    deps, _dev = _package_deps(d)  # runtime dependencies only: devDependencies are tooling
+    deps, _dev = _package_deps(d)  # devDependencies are tooling
     if set(deps) & _NODE_WEB_DEPS:
         return True
     if os.path.isfile(j(d, "composer.json")):
         return True
-    # Go / Rust / Java manifests name a web framework: a Cargo.toml or go.mod
-    # alone is as often a native library or a build tool of the mobile app
-    # (a Rust core built for Android), whose findings belong to that app.
     for f, rx in (("go.mod", _GO_WEB_RE), ("Cargo.toml", _RUST_WEB_RE), ("pom.xml", _JAVA_WEB_RE),
                   ("build.gradle", _JAVA_WEB_RE), ("build.gradle.kts", _JAVA_WEB_RE)):
         if rx.search(_read(j(d, f))):
@@ -166,9 +133,6 @@ def has_real_web_app(d: str) -> bool:
 
 
 def ios_markers_within(root: str, max_depth: int = 4) -> List[str]:
-    """Apple project markers (.xcodeproj / .xcworkspace, Package.swift,
-    Podfile) at most ``max_depth`` levels below ``root``. Vendored, build and
-    sample / doc / test folders are pruned, and so are project bundles."""
     found: List[str] = []
     base_depth = root.rstrip(os.sep).count(os.sep)
     for dirpath, dirnames, filenames in os.walk(root):
@@ -190,13 +154,8 @@ def ios_markers_within(root: str, max_depth: int = 4) -> List[str]:
 
 
 def ios_below_root_wins(root: str) -> bool:
-    """Apple projects below the root decide the scan when the root holds no
-    web application (a Gemfile / package.json that only pins build tooling
-    does not count). A real Rails / Node / Python / PHP / Go / Java / Rust web
-    app at the root keeps the web route; the iOS app is then another app. A
-    cross-platform app at the root keeps its JS route (its ios/ is a part)."""
     if hybrid_framework(root) in ("react_native", "capacitor", "cordova", "flutter"):
-        return False  # a cross-platform app whose only native shell is ios/
+        return False
     return bool(ios_markers_within(root)) and not has_real_web_app(root)
 
 
@@ -207,25 +166,18 @@ _APPLICATION_ID_RE = re.compile(r"""\bapplicationId\s*(?:=|\()?\s*["']([A-Za-z0-
 _NAMESPACE_RE = re.compile(r"""\bnamespace\s*(?:=|\()?\s*["']([A-Za-z0-9_.]+)["']""")
 _MANIFEST_PKG_RE = re.compile(r"""<manifest\b[^>]*\bpackage\s*=\s*["']([A-Za-z0-9_.]+)["']""")
 _PBX_BUNDLE_RE = re.compile(r"PRODUCT_BUNDLE_IDENTIFIER\s*=\s*\"?([A-Za-z0-9_.\-$(){}]+)\"?\s*;")
-# Folders below which a package.json is a shared library of a monorepo, not an app.
+# Shared libraries of a monorepo.
 _LIB_DIR_NAMES = frozenset(("packages", "libs", "lib", "shared", "common", "modules"))
-# Upper bound of folders the inventory reads (a performance bound, reported).
 INVENTORY_MAX_DIRS = 50000
 
 
-# Test, demo and sample apps of a repository are not its product apps. A name
-# is auxiliary when its LAST word (after a trailing App / UI / iOS) is one of
-# these; an identity (bundle id, applicationId) the same way, on its last word
-# (com.acme.shop.demo is a demo, com.example.shop is not: com.example is the
-# default template prefix).
-# Words, not substrings: Contest, Latest, Attestation, TestFlight are names.
+# Whole words only: Contest, Latest and TestFlight are not test apps.
 _AUX_SUFFIX_WORDS = frozenset((
     "test", "tests", "tester", "testing", "uitests", "demo", "demos", "sample", "samples",
     "example", "examples", "benchmark", "benchmarks", "playground", "host", "hostapp",
     "testhost", "catalog", "showcase", "sandbox",
 ))
-# Same words for an id's last word, without example(s): com.example is the
-# default template prefix (com.example.shop is a shop).
+# Without "example": com.example is the default template prefix.
 _AUX_ID_WORDS = (_AUX_SUFFIX_WORDS | frozenset(("unittests",))) - frozenset(("example", "examples"))
 _TRAILING_GENERIC = frozenset(("app", "application", "ui", "ios", "ipados", "tvos", "macos", "watchos",
                                "visionos", "android", "mobile"))
@@ -236,20 +188,15 @@ _APPLE_OS_RE = re.compile(r"(iOS|iPadOS|tvOS|macOS|watchOS|visionOS)")
 
 
 def _words(name: str) -> List[str]:
-    # iOS / macOS... are one word (Demo-iOS ends with Demo once iOS is dropped)
     name = _APPLE_OS_RE.sub(lambda m: m.group(1).capitalize(), name or "")
     return [w.lower() for w in _WORD_RE.findall(name)]
 
 
-# A name that STARTS with one of these words is auxiliary too (SampleBrowser,
-# DemoShop, ExampleApp, TestHost), whole words only (Samplerate, Tester... are
-# not prefixes; Contest, Latest do not start with Test).
 _AUX_PREFIX_WORDS = frozenset(("sample", "samples", "demo", "demos", "example", "examples", "test", "tests"))
 
 
 def _aux_name(name: str) -> bool:
     ws = _words(name)
-    # TestFlight is Apple's beta-distribution product name, not a test app
     if ws and ws[0] in _AUX_PREFIX_WORDS and len(ws) > 1 and ws[:2] != ["test", "flight"]:
         return True
     while ws and ws[-1] in _TRAILING_GENERIC:
@@ -258,9 +205,6 @@ def _aux_name(name: str) -> bool:
 
 
 def _aux_identity(ident: str) -> bool:
-    # the id's last segment may start with an auxiliary word
-    # (org.mozilla.ios.SampleBrowser); `com.example.shop` keeps example as a
-    # prefix SEGMENT, not the start of its last one.
     last = _words((ident or "").rsplit(".", 1)[-1])
     if last and last[0] in _AUX_PREFIX_WORDS - {"example", "examples"} and len(last) > 1 \
             and last[:2] != ["test", "flight"]:
@@ -272,26 +216,20 @@ def _aux_identity(ident: str) -> bool:
 
 
 def is_aux_app(name: str, ident: Optional[str]) -> bool:
-    """A test-host / demo / sample app. With an identity, both its name and its
-    id must say so: a `DriverDemo` target
-    shipping com.acme.driver is an app, and so is a `rider` module shipping
-    com.acme.rider.demo (a second app cannot hide behind one word). Without an
-    identity the name decides."""
+    """A test, demo or sample app."""
     if ident:
         return _aux_name(name) and _aux_identity(ident)
     return _aux_name(name)
 
 
 def _gradle_text(d: str) -> str:
-    """The build files of ``d``; plugin lines declared `apply false` (a root
-    build that only lists plugin versions) are not applied there."""
+    """Plugins declared `apply false` are not applied there."""
     text = "\n".join(_read(os.path.join(d, g), 200000) for g in _GRADLE_FILES)
     return "\n".join(ln for ln in text.splitlines() if "apply false" not in ln)
 
 
 def _android_app_id(d: str, by_name: bool = True) -> Optional[str]:
-    """applicationId of an Android application module at ``d`` (else its
-    namespace / manifest package), or None when ``d`` is not an application."""
+    """None when `d` is not an application."""
     t = _gradle_text(d)
     if not _APP_PLUGIN_RE.search(t):
         return None
@@ -312,9 +250,7 @@ _PBX_ID_RE = re.compile(r"([0-9A-Za-z_]{8,})")
 
 
 def _pbx_app_targets(text: str) -> Optional[List[Tuple[str, str]]]:
-    """[(target name, bundle id or "")] of the application targets of a
-    project.pbxproj; None when no target can be read at all (an unreadable
-    or unusual project file)."""
+    """[(target name, bundle id)], or None when no target can be read."""
     starts = list(_PBX_OBJ_RE.finditer(text))
     if not starts:
         return None
@@ -324,7 +260,7 @@ def _pbx_app_targets(text: str) -> Optional[List[Tuple[str, str]]]:
         objs[m.group(1)] = (m.group(2), re.sub(r"/\*.*?\*/", "", text[m.end():end]))
     targets = [(oid, body) for oid, (isa, body) in objs.items() if isa == "PBXNativeTarget"]
     if not targets:
-        return []  # readable, but only legacy / aggregate targets: no app
+        return []
     out: List[Tuple[str, str]] = []
     for _oid, body in targets:
         ptype = _PBX_TYPE_RE.search(body)
@@ -353,10 +289,7 @@ _XCODEGEN_BUNDLE_RE = re.compile(r"PRODUCT_BUNDLE_IDENTIFIER:\s*['\"]?([A-Za-z0-
 
 
 def _ios_app_ids(d: str) -> Optional[List[str]]:
-    """Identities of the product apps of the Xcode / XcodeGen projects directly
-    in ``d``: bundle ids, or "" for an app whose identity cannot be read (it
-    then counts by its folder). None when every project there is a framework,
-    a library or a test-host / demo app."""
+    """Bundle ids, or "" for an app whose id cannot be read."""
     ids: List[str] = []
     found_app = False
     try:
@@ -367,7 +300,6 @@ def _ios_app_ids(d: str) -> Optional[List[str]]:
     for n in projects:
         targets = _pbx_app_targets(_read(os.path.join(d, n, "project.pbxproj"), 8 * 1024 * 1024))
         if targets is None:
-            # unreadable project file: an app we cannot identify, counted by folder
             found_app = True
             ids.append("")
             continue
@@ -376,13 +308,11 @@ def _ios_app_ids(d: str) -> Optional[List[str]]:
             continue
         found_app = True
         bids = [bid for _nm, bid in apps if bid]
-        ids.append(min(bids, key=len) if bids else "")  # the app's id; extensions extend it
+        ids.append(min(bids, key=len) if bids else "")
     if not projects and ("project.yml" in names or "project.yaml" in names):
         spec = _read(os.path.join(d, "project.yml" if "project.yml" in names else "project.yaml"), 2 * 1024 * 1024)
-        # an XcodeGen spec has targets: (or include:); any other project.yml
-        # (a spaCy / CI / tooling file) is not an Xcode project
+        # project.yml is also used by other tools.
         if _XCODEGEN_SPEC_RE.search(spec) and (_XCODEGEN_APP_RE.search(spec) or not _XCODEGEN_TYPE_RE.search(spec)):
-            # an XcodeGen app (or a spec we cannot read): identity by bundle id or folder
             bids = [b for b in _XCODEGEN_BUNDLE_RE.findall(spec) if not _aux_identity(b)]
             found_app = True
             ids.append(min(bids, key=len) if bids else "")
@@ -394,9 +324,6 @@ _HOLDS_MAX_DIRS = 300
 
 
 def _holds_app_identity(d: str) -> bool:
-    """A build-output-named folder (www/, build/, dist/...) that holds an app
-    identity, at most 3 levels down (300 folders read): an Android
-    applicationId, an Xcode / XcodeGen app, or a web app's package.json."""
     todo, seen = [(d, 0)], 0
     while todo and seen < _HOLDS_MAX_DIRS:
         x, depth = todo.pop(0)
@@ -426,31 +353,16 @@ def _listdirs(d: str) -> List[str]:
 
 
 def app_inventory(base: str, max_dirs: Optional[int] = None) -> List[Tuple[str, str, str]]:
-    """[(abs dir, kind, label)] of the distinct apps of the repository, the
-    whole tree (no depth limit; vendored, build and sample / doc / test folders
-    pruned). See app_inventory_ex for the identities and the bound."""
+    """[(folder, kind, label)] of the distinct apps."""
     return [(d, k, lbl) for d, k, lbl, _i in app_inventory_ex(base, max_dirs or INVENTORY_MAX_DIRS)[0]]
 
 
 def app_inventory_ex(base: str, max_dirs: int = INVENTORY_MAX_DIRS):
-    """([(dir, kind, label, identity)], truncated). kind: hybrid (React Native
-    / Capacitor / Cordova / Flutter, owning android/ and ios/), kmp, android,
-    ios, web. Two apps are distinct when their identity differs: Android
-    applicationId, iOS bundle id, web package name (else their folder).
-
-    * Android: an application module (com.android.application / applicationId).
-      A Gradle build whose application modules share one applicationId (phone
-      + Wear, flavors) is one app, its folder the build root; modules with
-      different applicationIds are different apps. Library modules are no app.
-    * iOS: a folder whose Xcode project builds an application target; a
-      framework / Package.swift project is no app. Projects below an app are
-      that app's.
-    * web: a folder with strong web-app markers, not under packages/ or libs/.
-    """
+    """([(folder, kind, label, identity)], truncated)."""
     base = os.path.abspath(base)
     raw: List[Tuple[str, str, str, str]] = []
     owned_shells: List[str] = []
-    android_mods: List[Tuple[str, str]] = []   # (module dir, app id)
+    android_mods: List[Tuple[str, str]] = []  # (module dir, app id)
     gradle_roots: List[str] = []
     seen = 0
     truncated = False
@@ -476,8 +388,6 @@ def app_inventory_ex(base: str, max_dirs: int = INVENTORY_MAX_DIRS):
         if fw in ("react_native", "capacitor", "cordova", "flutter"):
             ident = _android_app_id(os.path.join(d, "android", "app")) or d
             raw.append((d, "hybrid", FW_LABELS[fw], "hybrid:" + ident))
-            # the app's native shells and its build output: Cordova's
-            # generated platforms/ and plugins/, the web build in www/ or dist/
             owned_shells += [os.path.join(d, x) for x in ("android", "ios", "www", "build", "dist",
                                                           "platforms", "plugins")]
             continue
@@ -485,11 +395,10 @@ def app_inventory_ex(base: str, max_dirs: int = INVENTORY_MAX_DIRS):
             raw.append((d, "kmp", FW_LABELS["kmp"], "kmp:" + d))
             continue
         if _inside(d, ("kmp",)):
-            continue  # a module or the iOS app of the KMP app
+            continue
         if any(f.startswith("settings.gradle") for f in filenames):
             gradle_roots.append(d)
         if any(f in _GRADLE_FILES for f in filenames):
-            # the scanned folder's own name (a checkout dir) says nothing
             app_id = _android_app_id(d, by_name=(d != base))
             if app_id is not None:
                 android_mods.append((d, app_id or d))
@@ -512,7 +421,6 @@ def app_inventory_ex(base: str, max_dirs: int = INVENTORY_MAX_DIRS):
                     name = ""
                 raw.append((d, "web", "web", "web:" + (str(name) or d)))
 
-    # Android: group the application modules by Gradle build and applicationId.
     def _build_root(mod):
         roots = [g for g in gradle_roots if mod == g or mod.startswith(g + os.sep)]
         return max(roots, key=len) if roots else mod
@@ -528,7 +436,7 @@ def app_inventory_ex(base: str, max_dirs: int = INVENTORY_MAX_DIRS):
             for app_id, mods in sorted(ids.items(), key=lambda kv: min(kv[1])):
                 raw.append((min(mods), "android", "Android", "android:" + app_id))
 
-    # Same identity (the same app in two folders, e.g. a duplicated config) is one app.
+    # The same app in two folders counts once.
     apps: List[Tuple[str, str, str, str]] = []
     seen_ids = set()
     for a in sorted(raw, key=lambda a: (a[0].count(os.sep), a[0])):
@@ -545,8 +453,6 @@ _SOURCE_COUNT_CAP = 200000
 
 
 def _source_file_count(d: str, nested_apps: List[str]) -> int:
-    """Source files of the app at ``d``: vendored / build folders and the
-    folders of the other apps nested in it left out (bounded walk)."""
     n = 0
     skip = set(nested_apps)
     for root, dirs, files in os.walk(d):
@@ -562,21 +468,12 @@ def _under(path: str, d: str) -> bool:
     return path == d or path.startswith(d + os.sep)
 
 
-# Without an app holding the scan root, the app a mode analyses: its own
-# platform's app first (the first in path order), then a cross-platform one.
 _PREFERENCE = {"web-source": ("hybrid", "web"), "android-source": ("android", "kmp", "hybrid"),
                "ios-source": ("ios", "kmp", "hybrid")}
 
 
 def one_app_plan(target: str, scan_mode: str) -> Dict:
-    """Which app of ``target`` a ``scan_mode`` scan analyses: ONE app.
-
-    Returns {"chosen": [(dir, kind, label)], "others": [(dir, kind, label)],
-    "exclude": [dir], "parts": [(mode, dir)], "framework": label|None,
-    "truncated": bool}. ``others``: every other app of the repo (a note each,
-    findings there dropped); ``parts``: native shells of the chosen
-    cross-platform app, analysed with it; ``truncated``: the inventory stopped
-    at its folder bound (reported)."""
+    """Pick the one app this scan analyses, and list the others."""
     plan: Dict = {"chosen": [], "others": [], "exclude": [], "parts": [], "framework": None,
                   "truncated": False}
     ok = KIND_OK.get(scan_mode)
@@ -585,7 +482,7 @@ def one_app_plan(target: str, scan_mode: str) -> Dict:
     try:
         root = os.path.abspath(target)
         apps_ex, plan["truncated"] = app_inventory_ex(root, INVENTORY_MAX_DIRS)
-    except Exception:  # noqa: BLE001 - detection never breaks a scan
+    except Exception:  # noqa: BLE001
         return plan
     apps = [(d, k, lbl) for d, k, lbl, _i in apps_ex]
     if not apps:
@@ -595,11 +492,6 @@ def one_app_plan(target: str, scan_mode: str) -> Dict:
         chosen = [max(holding, key=lambda a: len(a[0]))]
     else:
         below = [a for a in apps if a[1] in ok and a[0].startswith(root + os.sep)]
-        # The scanned app is the main one, never the first in path order: an
-        # app at a regular place before one in a build-output-named folder
-        # (plugins/, dist/...), then the most source files, then a readable
-        # identity (bundle id / applicationId), then a name with no auxiliary
-        # word, then path order.
         below.sort(key=lambda a: (
             any(seg in _PRUNE_UNLESS_APP for seg in os.path.relpath(a[0], root).split(os.sep)),
             -_source_file_count(a[0], [b[0] for b in apps if b[0] != a[0] and _under(b[0], a[0])]),
@@ -623,7 +515,6 @@ def one_app_plan(target: str, scan_mode: str) -> Dict:
         hyb, _k, label = chosen[0]
         plan["framework"] = label
         if label in ("React Native", "Capacitor", "Flutter"):
-            # Cordova's native trees (platforms/) are generated: not app code.
             andr, ios = os.path.join(hyb, "android"), os.path.join(hyb, "ios")
             if scan_mode != "android-source" and os.path.isdir(andr):
                 plan["parts"].append(("android-source", andr))
@@ -633,10 +524,7 @@ def one_app_plan(target: str, scan_mode: str) -> Dict:
 
 
 def in_other_app(path: str, root: str, plan: Dict) -> bool:
-    """The most specific app folder holding ``path`` (relative to the scan
-    root, or absolute) is another app's: the finding is not this scan's. An
-    app's folder may hold another app's (a native Android app at the root and
-    a React Native app in mobile/)."""
+    """The deepest app folder holding the path decides."""
     if not path or not plan.get("others"):
         return False
     ap = path if os.path.isabs(path) else os.path.join(os.path.abspath(root), path)
@@ -645,3 +533,55 @@ def in_other_app(path: str, root: str, plan: Dict) -> bool:
             [(a[0], False) for a in plan["others"]] + [(a[0], True) for a in plan["chosen"]]
             if _under(ap, d)]
     return bool(hold) and not max(hold)[1]
+
+
+_PACKAGE_SEGMENTS = _LIB_DIR_NAMES | frozenset(("plugin", "plugins", "package"))
+_PLUGIN_FILES = frozenset(("plugin.xml", "expo-module.config.json"))
+
+
+def _is_plugin_package(d: str) -> bool:
+    """By its own manifest."""
+    try:
+        names = os.listdir(d)
+    except OSError:
+        return False
+    if _PLUGIN_FILES & set(names) or any(n.endswith(".podspec") for n in names):
+        return True
+    top = ""
+    for line in _read(os.path.join(d, "pubspec.yaml")).splitlines():
+        if line[:1] not in ("", " ", "\t", "#"):
+            top = line.split(":")[0].strip()
+        elif top == "flutter" and re.match(r"\s+plugin\s*:", line):
+            return True
+    try:
+        data = json.loads(_read(os.path.join(d, "package.json")) or "{}")
+    except ValueError:
+        return False
+    return isinstance(data, dict) and bool({"capacitor", "codegenConfig", "react-native-builder-bob", "cordova"}
+                                           & set(data)) and not _has_mobile_app(d)
+
+
+def _has_mobile_app(d: str) -> bool:
+    todo = [(d, 0)]
+    while todo:
+        x, depth = todo.pop()
+        if _android_app_id(x) is not None or _ios_app_ids(x) is not None:
+            return True
+        if depth < 2:
+            todo.extend((os.path.join(x, c), depth + 1) for c in _listdirs(x)
+                        if c not in _PRUNE and not NON_PRODUCT_DIR_RE.match(c)
+                        and not c.endswith((".xcodeproj", ".xcworkspace")))
+    return False
+
+
+def is_app(root: str, d: str, kind: str) -> bool:
+    segs = os.path.relpath(d, root).split(os.sep)
+    if any(s.lower() in _PACKAGE_SEGMENTS for s in segs) or _is_plugin_package(d):
+        return False
+    if kind in ("android", "ios", "web"):
+        return True
+    if _has_mobile_app(d):
+        return True
+    return kind == "hybrid" and any(os.path.isfile(os.path.join(d, *f)) for f in (
+        ("lib", "main.dart"), ("app.json",), ("app.config.js",), ("app.config.ts",),
+        ("capacitor.config.json",), ("capacitor.config.ts",), ("capacitor.config.js",), ("config.xml",)))

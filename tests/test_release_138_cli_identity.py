@@ -1,10 +1,4 @@
-"""1.3.8: the CLI names itself on every request it makes on its own behalf.
-
-The server (/api/v1/ingest) stores "cli-<version>" as the scan's engine
-version, read from the payload's ``cli_version`` or from a
-``narvy-cli/<version>`` User-Agent. 1.3.7 sent neither (python-requests UA,
-nothing in the body), so its uploads stated no engine version.
-"""
+"""The CLI names itself on every request it makes on its own behalf."""
 import ast
 import http.server
 import json
@@ -24,7 +18,6 @@ _REAL_WHOAMI = uploader.whoami  # captured at collection, before conftest's stub
 def test_user_agent_is_the_package_version():
     assert USER_AGENT == f"narvy-cli/{narvy.__version__}"
     assert with_ua({"X-API-Token": "t"}) == {"User-Agent": USER_AGENT, "X-API-Token": "t"}
-    # a caller's own User-Agent wins
     assert with_ua({"User-Agent": "x"})["User-Agent"] == "x"
 
 
@@ -61,7 +54,6 @@ def server(monkeypatch):
 
 
 def test_every_api_call_goes_out_with_the_cli_user_agent(server, tmp_path, monkeypatch):
-    # conftest stubs whoami for every test; this one sends the real request
     monkeypatch.setattr(uploader, "whoami", _REAL_WHOAMI)
     apk = tmp_path / "a.apk"
     apk.write_bytes(b"PK\x03\x04")
@@ -79,7 +71,6 @@ def test_ingest_payload_carries_cli_version(server):
     uploader.ingest_results("tok", "app", "android", "source", [{"rule_id": "r"}])
     body = json.loads(server[-1]["body"])
     assert body["cli_version"] == narvy.__version__
-    # the server's parser: plain dotted version, no "cli-" prefix
     assert not body["cli_version"].startswith("cli-")
 
 
@@ -114,7 +105,6 @@ def test_aws_clients_carry_the_cli_user_agent(monkeypatch):
 
 
 _VERBS = {"get", "post", "put", "patch", "delete", "head", "request"}
-# requests to the web target being scanned: the scanner's browser User-Agent
 _TARGET_TRAFFIC = {"narvy/web/scanner.py", "narvy/web/ssrf_guard.py"}
 
 
@@ -126,8 +116,6 @@ def _py_files():
 
 
 def test_no_bare_requests_call_without_headers():
-    """Guard: a new ``requests.<verb>(...)`` call must name its headers
-    (with_ua), else it goes out as python-requests/x.y.z."""
     missing = []
     for rel, p in _py_files():
         tree = ast.parse(p.read_text(encoding="utf-8"))

@@ -7,7 +7,6 @@ from narvy.web.scanner import (
     compute_subprocess_timeout,
 )
 
-# Size of the passive template set after the GET-only filter.
 PASSIVE_SET_SIZE = 2415
 
 
@@ -76,6 +75,5 @@ def test_budget_is_monotonic_in_rate_limit():
 
 
 def test_active_budget_fits_a_full_active_run():
-    # A full active run against a local static server took about 725s at 50 req/s.
     from narvy.web.scanner import ACTIVE_REQUEST_ESTIMATE
     assert compute_subprocess_timeout(ACTIVE_REQUEST_ESTIMATE, 50) >= 900

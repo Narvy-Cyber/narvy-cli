@@ -1,4 +1,4 @@
-"""Map host-audit test ids to a control, severity and remediation."""
+"""Control, severity and fix for each host-audit test."""
 
 from __future__ import annotations
 
@@ -972,7 +972,6 @@ HOST_CONTROLS: Dict[str, HostControl] = {
 
 
 def lookup(test_id: str) -> Optional[HostControl]:
-    """Control for a test id, or None. Callers keep the raw finding for unknown ids."""
     if not test_id:
         return None
     return HOST_CONTROLS.get(test_id.strip().upper())

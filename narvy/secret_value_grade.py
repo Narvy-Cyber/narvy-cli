@@ -1,20 +1,4 @@
-"""Grade the value behind a secret finding that fired on a variable NAME.
-
-Rules such as "Hardcoded Encryption/Secret Key Variable" or "credential-like
-variable assigned a literal" match on the variable name (key, secret,
-password, token...). The name alone says nothing about the value: most hits in
-real apps are preference keys, intent extras, enum-like constants or labels.
-A name-only hit is therefore capped at MEDIUM, and it keeps its original
-severity only when the value itself is evidence:
-
-  - it matches a known provider credential format (AWS, Google, Stripe, ...), or
-  - it is key material of a real key length (hex / base64 / raw bytes of
-    16, 24, 32, 48 or 64 bytes) with enough entropy.
-
-Values that are plainly not secrets (URLs, file paths, dotted or snake_case
-identifiers, UPPER_CASE constants, format strings, sentences, placeholders)
-drop the finding.
-"""
+"""Grade the value of a finding that matched on a variable name."""
 from __future__ import annotations
 
 import base64
@@ -23,17 +7,16 @@ import math
 import re
 from typing import Any, Dict, Optional
 
-KEEP = "keep"          # value is evidence: keep the rule's severity
-CAP = "cap"            # name-only: cap at MEDIUM
-DROP = "drop"          # value is plainly not a secret
+KEEP = "keep"
+CAP = "cap"
+DROP = "drop"
 
 NAME_ONLY_CAP = "MEDIUM"
 
-# Rule ids whose match is driven by the variable name, per engine.
 NAME_ONLY_SECRET_RULES = frozenset({
-    "AND-S-001",   # api_key / api_secret = "<16+ chars>"
-    "AND-S-002",   # password = "..."
-    "AND-S-010",   # *key* / *secret* = "..."
+    "AND-S-001",
+    "AND-S-002",
+    "AND-S-010",
     "android-hardcoded-credential-java",
     "android-hardcoded-credential-kotlin",
     "IOS-OBJC-S-001",
@@ -42,7 +25,7 @@ NAME_ONLY_SECRET_RULES = frozenset({
     "IOS-BIN-SENSITIVE-001",
 })
 
-# Provider formats. A value matching one of these keeps its severity.
+# Known credential formats.
 _PROVIDER_PATTERNS = [
     r"(?:AKIA|ASIA|AGPA|AIDA|AROA|ANPA|ANVA|AIPA)[0-9A-Z]{16}",   # AWS key id
     r"AIza[0-9A-Za-z_\-]{35}",                                    # Google API key
@@ -86,7 +69,6 @@ _LOWER_SEP_ID_RE = re.compile(r"^[a-z][a-z0-9]*(?:[_\-:.][a-z0-9]+)+$")
 _UPPER_CONST_RE = re.compile(r"^[A-Z][A-Z0-9]*(?:[_\-.][A-Z0-9]+)*$")
 _FORMAT_RE = re.compile(r"%(?:\d+\$)?[-+ #0]*\d*(?:\.\d+)?[sdifxXu@]|\{\d*\}|\$\{|\$\(")
 _UUID_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
-# A regular expression, not a value: (?=.*\d), [a-z], .{6,20}, \w+ ...
 _REGEX_RE = re.compile(r"\(\?[=!:<]|\[[^\]]*-[^\]]*\]|\.\{\d|\\[dwsDWS]|\.\*|\^\(|\)\$")
 _CRED_WORDS = {"password", "passwd", "pwd", "pass", "token", "secret", "credential",
                "credentials", "apikey", "auth", "key"}
@@ -94,7 +76,6 @@ _WORD_RE = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+")
 
 
 def _words(value: str):
-    """camelCase / snake_case / spaced components: ProtectPassword -> Protect, Password."""
     return _WORD_RE.findall(value)
 _HEX_RE = re.compile(r"^[0-9a-fA-F]+$")
 _B64_RE = re.compile(r"^[A-Za-z0-9+/]+={0,2}$")
@@ -123,14 +104,11 @@ def is_provider_secret(value: str) -> bool:
 
 
 def is_key_material(value: str) -> bool:
-    """High-entropy value of a real key length (hex, base64 or raw bytes)."""
     v = value.strip()
     if not v or (" " in v and len(v) not in _KEY_BYTES):
         return False
-    # Hex-encoded key: 128/192/256/384/512 bits.
     if _HEX_RE.match(v) and len(v) // 2 in _KEY_BYTES and len(v) % 2 == 0:
         return len(set(v.lower())) >= 8 and shannon_entropy(v) >= 3.0
-    # Base64 / base64url key material.
     if len(v) >= 22 and (_B64_RE.match(v) or _B64URL_RE.match(v)):
         raw = None
         for dec in (base64.b64decode, base64.urlsafe_b64decode):
@@ -142,10 +120,8 @@ def is_key_material(value: str) -> bool:
                 continue
         if raw is not None and len(raw) in _KEY_BYTES:
             return shannon_entropy(v) >= 3.5 and _char_classes(v) >= 2
-    # AWS secret access key shape: 40 base64 chars (30 bytes), high entropy.
     if len(v) == 40 and _B64_RE.match(v) and _char_classes(v) >= 3 and shannon_entropy(v) >= 4.0:
         return True
-    # Raw string used directly as key bytes (e.g. SecretKeySpec("...".getBytes())).
     if len(v) in _KEY_BYTES:
         return shannon_entropy(v) >= 3.0 and len(set(v)) >= 8
     return False
@@ -161,8 +137,6 @@ def is_plain_non_secret(value: str) -> bool:
         return True
     if _FORMAT_RE.search(v) or _REGEX_RE.search(v):
         return True
-    # A label or field name that repeats the credential word: "Password",
-    # "ProtectPassword", "access_token".
     if re.fullmatch(r"[A-Za-z][A-Za-z _\-]*", v) and any(
             w.lower() in _CRED_WORDS for w in _words(v)):
         return True
@@ -170,10 +144,8 @@ def is_plain_non_secret(value: str) -> bool:
         return False
     if _DOTTED_ID_RE.match(v):
         return True
-    # pref_key_token / secret-token-pref; with digits it may be a real (weak) secret.
     if _LOWER_SEP_ID_RE.match(v) and not any(c.isdigit() for c in v):
         return True
-    # Enum-like constant: API_KEY, SECRETKEY (not ABCDEF0123456789).
     if _UPPER_CONST_RE.match(v) and ("_" in v or not any(c.isdigit() for c in v)):
         return True
     return False
@@ -185,7 +157,6 @@ def _is_prose(value: str) -> bool:
 
 
 def grade_value(value: Optional[str]) -> str:
-    """KEEP, CAP or DROP for the literal assigned to a secret-named variable."""
     if value is None:
         return CAP
     v = value.strip()
@@ -201,7 +172,6 @@ def grade_value(value: Optional[str]) -> str:
 
 
 def literal_from_text(text: str) -> Optional[str]:
-    """The string literal assigned on a line (the one after '=' or ':')."""
     if not text:
         return None
     for sep in ("=", ":"):
@@ -220,7 +190,7 @@ _NOTE = (" [Narvy: only the variable name suggests a secret; the value is not a 
 
 
 def apply(finding: Dict[str, Any], value: Optional[str]) -> Optional[Dict[str, Any]]:
-    """Re-grade one name-only secret finding. None means drop it."""
+    """None = drop it."""
     verdict = grade_value(value)
     if verdict == DROP:
         return None
@@ -242,7 +212,6 @@ def apply(finding: Dict[str, Any], value: Optional[str]) -> Optional[Dict[str, A
 
 
 def regrade_findings_from_files(findings, root: str, read_line) -> list:
-    """Re-grade name-only secret findings in place; read_line(path, line) -> text."""
     out = []
     for f in findings:
         if f.get("rule_id") not in NAME_ONLY_SECRET_RULES or f.get("value_evidence"):

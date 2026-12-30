@@ -1,10 +1,7 @@
 # Ruby and Rails web-source security rules.
-# Covers command/SQL injection, CSRF, mass assignment, TLS, weak hashing,
-# unsafe deserialization, send dispatch, unescaped output and open redirects.
 
 rules:
 
-# OS command injection - system / exec / spawn / popen / Open3 family
 - id: narvy.ruby.command-injection.command-injection-system.command-injection-system
   message: >
     Request data flows into a single-string shell invocation
@@ -65,7 +62,7 @@ rules:
             - pattern: Open3.popen2e($CMD)
             - pattern: Open3.popen3($CMD)
     - patterns:
-        # Focus taint on the program slot: literal program with tainted args is the safe form.
+        # A fixed program with variable arguments is the safe form.
         - pattern-either:
             - pattern: system($CMD, ...)
             - pattern: Kernel.system($CMD, ...)
@@ -74,7 +71,6 @@ rules:
             - pattern: Process.spawn($CMD, ...)
         - focus-metavariable: $CMD
 
-# OS command injection - backtick execution
 - id: narvy.ruby.command-injection.command-injection-backtick.command-injection-backtick
   message: >
     Request data is interpolated into a backtick command string
@@ -111,7 +107,6 @@ rules:
   pattern-sinks:
     - pattern: "`...#{$X}...`"
 
-# OS command injection - %x[] execution
 - id: narvy.ruby.command-injection.command-injection-percent-x.command-injection-percent-x
   message: >
     Request data is interpolated into a %x{} / %x[] literal. %x is Ruby's
@@ -149,8 +144,6 @@ rules:
   pattern-sinks:
     - pattern: "%x[...#{$X}...]"
 
-# SQL injection - ActiveRecord where() / find_by_sql / execute with a
-# non-parameterised string
 - id: narvy.ruby.sql-injection.sql-injection-where-string.sql-injection-where-string
   message: >
     Request data flows into the SQL-string argument of an ActiveRecord query
@@ -189,7 +182,7 @@ rules:
     - pattern: quote(...)
     - pattern: Integer(...)
   pattern-sinks:
-    # Focus taint on the SQL-string slot only: bound-parameter args are the safe form.
+    # Bound parameters are the safe form.
     - patterns:
         - pattern-either:
             - pattern: $M.where($SQL)
@@ -207,7 +200,6 @@ rules:
             - pattern: $C.select_values($SQL)
         - focus-metavariable: $SQL
 
-# SQL injection - explicit tainted-string interpolation reaching where()
 - id: narvy.ruby.sql-injection.sql-injection-string-interpolation.sql-injection-string-interpolation
   message: 'A local variable holding request data is interpolated directly into a SQL string that is handed to ActiveRecord.
     String interpolation of untrusted input into a query is the canonical SQL-injection sink (CWE-89). Remediation: replace
@@ -252,7 +244,6 @@ rules:
 
       '
 
-# Unsafe YAML deserialization
 - id: narvy.ruby.yaml-load-unsafe.yaml-load-unsafe.yaml-load-unsafe
   message: 'Request data reaches YAML.load / Psych.load. The full YAML loader instantiates arbitrary Ruby objects from tags
     such as !ruby/object:..., which is a remote-code-execution primitive when the document is attacker-controlled (CWE-502).
@@ -293,7 +284,6 @@ rules:
     - pattern: YAML.safe_load(...)
     - pattern: Psych.safe_load(...)
 
-# Reflected method dispatch via send / public_send with a request-derived name
 - id: narvy.ruby.unsafe-send-direct-param.unsafe-send-direct-param.unsafe-send-direct-param
   message: >
     A method name taken from request data is passed to
@@ -340,7 +330,6 @@ rules:
             - pattern: $O.__send__($NAME, ...)
         - focus-metavariable: $NAME
 
-# Unescaped view output - raw() / html_safe on request data (XSS)
 - id: narvy.ruby.erb-raw-output.erb-raw-output.erb-raw-output
   message: >
     Request data is marked HTML-safe via raw() or .html_safe and rendered
@@ -382,7 +371,6 @@ rules:
             - pattern: content_tag($T, $X.html_safe)
             - pattern: content_tag($T, raw($X))
 
-# Open redirect - redirect_to with a request-derived target
 - id: narvy.ruby.open-redirect.open-redirect.open-redirect
   message: 'redirect_to receives a request-controlled URL. An attacker can point the redirect at an external site to build
     a convincing phishing link or, on older Rails, bypass host checks (CWE-601). Remediation: redirect to a fixed internal
@@ -429,7 +417,6 @@ rules:
     - pattern-inside: "if <... $U.host == $HOST ...>\n  ...\nend\n"
     - pattern: $U
 
-# Weak hash - MD5
 - id: narvy.ruby.weak-hash.weak-hash-md5-digest.weak-hash-md5-digest
   message: >
     MD5 is used to compute a digest. MD5 offers no collision resistance and is
@@ -460,7 +447,6 @@ rules:
     - pattern: OpenSSL::HMAC.digest("MD5", ...)
     - pattern: OpenSSL::HMAC.hexdigest("md5", ...)
 
-# Weak hash - SHA-1
 - id: narvy.ruby.weak-hash.weak-hash-sha1-digest.weak-hash-sha1-digest
   message: >
     SHA-1 is used to compute a digest. SHA-1 has a practical, publicly
@@ -492,7 +478,6 @@ rules:
     - pattern: OpenSSL::HMAC.hexdigest("sha1", ...)
     - pattern: OpenSSL::HMAC.digest("sha1", ...)
 
-# CSRF - controller with no forgery protection
 - id: narvy.ruby.csrf.csrf-protection-not-enabled.csrf-protection-not-enabled
   message: >
     This controller subclasses ActionController::Base but never calls
@@ -533,7 +518,6 @@ rules:
           ...
         end
 
-# CSRF - token verification skipped
 - id: narvy.ruby.csrf.csrf-verification-skipped.csrf-verification-skipped
   message: >
     CSRF token verification is turned off for this controller via
@@ -567,7 +551,6 @@ rules:
     - pattern: skip_forgery_protection
     - pattern: skip_forgery_protection(...)
 
-# CSRF - protection disabled at application/environment config level
 - id: narvy.ruby.csrf.csrf-protection-disabled-globally.csrf-protection-disabled-globally
   message: >
     Application-level forgery protection is switched off
@@ -597,7 +580,6 @@ rules:
     - pattern: $X.action_controller.default_protect_from_forgery = false
     - pattern: config.action_controller.default_protect_from_forgery = false
 
-# Mass assignment - raw params slice into a model
 - id: narvy.ruby.mass-assignment.mass-assignment-unpermitted-params.mass-assignment-unpermitted-params
   message: >
     A model is built or updated from a raw params slice with no .permit(...)
@@ -633,7 +615,6 @@ rules:
     - pattern: $M.new(params[$K].to_unsafe_h)
     - pattern: $M.create(params.to_unsafe_h)
 
-# Mass assignment - permit! / attr_accessible :all
 - id: narvy.ruby.mass-assignment.mass-assignment-permit-bang.mass-assignment-permit-bang
   message: >
     permit! whitelists every key in the parameter hash instead of an explicit
@@ -663,7 +644,6 @@ rules:
     - pattern: params.fetch($K).permit!
     - pattern: attr_accessible :all
 
-# TLS - certificate verification explicitly disabled (SSLContext)
 - id: narvy.ruby.ssl-verify-mode-none.ssl-verify-mode-none.ssl-verify-mode-none
   message: >
     TLS peer verification is explicitly set to OpenSSL::SSL::VERIFY_NONE. The
@@ -690,7 +670,6 @@ rules:
     - pattern: $H[$K] = OpenSSL::SSL::VERIFY_NONE
     - pattern: "OpenSSL::SSL::SSLContext.new(verify_mode: OpenSSL::SSL::VERIFY_NONE)"
 
-# TLS - Net::HTTP with SSL but verification disabled
 - id: narvy.ruby.net-http-ssl-verify-disabled.net-http-ssl-verify-disabled.net-http-ssl-verify-disabled
   message: >
     A Net::HTTP client uses TLS (use_ssl) but disables certificate

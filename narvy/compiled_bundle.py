@@ -1,30 +1,4 @@
-"""Flutter Dart AOT and React Native bundles in an APK / AAB / IPA: coverage and strings-only findings.
-
-A Flutter release build ships the app's own Dart code compiled ahead of time
-(lib/<abi>/libapp.so on Android, Frameworks/App.framework/App on iOS). A React
-Native build ships its JavaScript as a bundle (assets/index.android.bundle,
-main.jsbundle), usually as Hermes bytecode. Narvy does not decompile either:
-
-* Android binary scan: the Dart snapshot and the bundle are not read at all
-  (code analysis reads the decompiled Java/Kotlin and the manifest; the native
-  pass reads ELF build flags only).
-* iOS binary scan: App.framework/App is a Mach-O whose strings and symbols the
-  binary rules read; the JavaScript bundle is not read.
-
-So a scan of such an app covers the native shell, not the app's main code, and
-says so (structural coverage "partial", one line per part in the terminal,
-JSON and SARIF).
-
-A finding that rests only on the strings of a compiled Dart / Hermes / JS
-bundle proves no call in the app's code, so it is lowered to LOW and marked
-for review. Never lowered: an execution claim (CWE-78/94/95/114), a
-hard-coded secret value (the string IS the evidence), a TLS / certificate
-validation bypass, and the binary header checks (Mach-O / ELF build flags,
-code signature), which read the file's headers, not its strings.
-
-Detection keys on the framework layout (Flutter engine + AOT snapshot, Hermes
-bytecode magic), never on an app name. stdlib only, never raises.
-"""
+"""Flutter and React Native bundles in a package: coverage and strings-only findings."""
 from __future__ import annotations
 
 import re
@@ -38,8 +12,7 @@ PART_JS_BUNDLE = "js_bundle"
 READ_NOT_READ = "not_read"
 READ_STRINGS = "strings"
 
-# Hermes bytecode file magic (little-endian 0x1F1903C103BC1FC6), plus the
-# "HBC" prefix some tools write.
+# Little-endian Hermes magic, and the prefix some tools write.
 _HERMES_MAGIC = (b"\xc6\x1f\xbc\x03", b"HBC")
 
 STRINGS_ONLY_TAG = "bundle_strings_only"
@@ -48,7 +21,6 @@ SEVERITY_REASON_TEXT = (
     "Compiled Dart or Hermes code read as strings only: no call in the app's code proven. "
     "Lowered to LOW for review.")
 
-# Android: lib/<abi>/libapp.so (APK) or base/lib/<abi>/libapp.so (AAB).
 _ANDROID_LIBAPP = re.compile(r"^(?:[^/]+/)?lib/[^/]+/libapp\.so$")
 _ANDROID_LIBFLUTTER = re.compile(r"^(?:[^/]+/)?lib/[^/]+/libflutter\.so$")
 _ANDROID_BUNDLE = re.compile(r"^(?:[^/]+/)?assets/[^/]+\.bundle$")
@@ -91,14 +63,12 @@ def _bundle_kind(zf: zipfile.ZipFile, member: str) -> str:
     try:
         with zf.open(member) as fh:
             head = fh.read(4)
-    except Exception:  # noqa: BLE001 - unreadable member: plain bundle
+    except Exception:  # noqa: BLE001
         return PART_JS_BUNDLE
     return PART_HERMES if head.startswith(_HERMES_MAGIC) else PART_JS_BUNDLE
 
 
 def detect_android(paths: Iterable[Optional[str]]) -> List[Dict[str, str]]:
-    """Compiled-bundle parts of an Android package. ``paths``: the APK / AAB
-    and, for a split bundle, the APK that carries the native libraries."""
     names: List[str] = []
     bundles: Dict[str, str] = {}
     for path in dict.fromkeys(p for p in paths if p):
@@ -109,7 +79,7 @@ def detect_android(paths: Iterable[Optional[str]]) -> List[Dict[str, str]]:
                 for n in nl:
                     if _ANDROID_BUNDLE.match(n) and n not in bundles:
                         bundles[n] = _bundle_kind(zf, n)
-        except Exception:  # noqa: BLE001 - unreadable package: no claim either way
+        except Exception:  # noqa: BLE001
             continue
     parts: List[Dict[str, str]] = []
     libapp = [n for n in names if _ANDROID_LIBAPP.match(n)]
@@ -117,7 +87,6 @@ def detect_android(paths: Iterable[Optional[str]]) -> List[Dict[str, str]]:
         "/flutter_assets/" in f"/{n}" for n in names)
     if libapp and has_engine:
         parts.append(_part(PART_DART_AOT, _pick_abi(libapp), READ_NOT_READ))
-    # One line per kind: the first bundle of each kind (index.android.bundle first).
     for kind in (PART_HERMES, PART_JS_BUNDLE):
         members = sorted((n for n, k in bundles.items() if k == kind),
                          key=lambda n: (not n.endswith("index.android.bundle"), n))
@@ -127,8 +96,6 @@ def detect_android(paths: Iterable[Optional[str]]) -> List[Dict[str, str]]:
 
 
 def detect_ios(ipa_path: str) -> List[Dict[str, str]]:
-    """Compiled-bundle parts of an IPA. The Dart framework is read by the
-    binary rules (strings and symbols) unless it is classified third-party."""
     parts: List[Dict[str, str]] = []
     try:
         with zipfile.ZipFile(ipa_path) as zf:
@@ -156,9 +123,6 @@ def coverage_notes(parts: List[Dict[str, str]]) -> List[str]:
 
 
 def structural_coverage(base: Optional[Dict[str, Any]], parts: List[Dict[str, str]]) -> Optional[Dict[str, Any]]:
-    """The scan's structural coverage with the compiled bundles folded in:
-    "partial" when a part was not decompiled (a worse status such as not_run
-    or incomplete is kept)."""
     if not parts:
         return base
     out = dict(base or {})
@@ -173,7 +137,6 @@ def structural_coverage(base: Optional[Dict[str, Any]], parts: List[Dict[str, st
     return out
 
 
-# ---------------------------------------------------------------- strings-only findings
 _EXEC_CWE = re.compile(r"\bCWE[-_ ]?(?:78|94|95|114)\b", re.I)
 _SECRET_CWE = re.compile(r"\bCWE[-_ ]?(?:798|259|321)\b", re.I)
 _TLS_CWE = re.compile(r"\bCWE[-_ ]?295\b", re.I)
@@ -183,9 +146,6 @@ _TLS_NAME = re.compile(r"certificate|hostname verif|trust ?manager|ssl bypass|tl
 _SECRET_NAME = re.compile(r"secret|credential|api key|password|private key|token", re.I)
 
 
-# Checks that read the binary's headers or load commands (PIE, stack canary,
-# ARC, code signature on Mach-O; NX/PIE/RELRO/canary/RPATH on ELF): a fact
-# about the file, not a claim drawn from its strings.
 _HEADER_CHECK_RULE = re.compile(r"^(?:IOS-BIN-SEC-|AND-BIN-)\d+$")
 _HEADER_CHECK_ENGINES = frozenset({"native-hardening"})
 
@@ -230,10 +190,7 @@ def _in_part(file_path: str, parts: List[Dict[str, str]]) -> bool:
 
 
 def apply_strings_only(findings: List[Dict[str, Any]], parts: List[Dict[str, str]]) -> int:
-    """In place: a finding located in a compiled Dart / Hermes / JS bundle and
-    above LOW becomes LOW, marked for review, except an execution claim, a
-    secret value or a TLS bypass. Binary header checks (Mach-O and ELF build
-    flags, code signature) are left alone. Returns the number lowered."""
+    """A string alone proves no call: lower to LOW. Returns the number lowered."""
     if not parts:
         return 0
     n = 0

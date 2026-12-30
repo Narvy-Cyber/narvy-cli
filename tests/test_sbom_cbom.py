@@ -50,8 +50,6 @@ def project(tmp_path):
     return root
 
 
-# ---------------------------------------------------------------- SBOM
-
 def test_purls():
     assert sbom.purl("npm", "@scope/pkg", "1.0.0") == "pkg:npm/%40scope/pkg@1.0.0"
     assert sbom.purl("PyPI", "Django_Rest", "3.1.0") == "pkg:pypi/django-rest@3.1.0"
@@ -71,12 +69,9 @@ def test_sbom_from_source_directory(project):
     assert "pkg:npm/%40scope/pkg@1.0.0" in by_purl
     assert "pkg:pypi/django-rest@3.1.0" in by_purl
     assert "pkg:golang/github.com/gin-gonic/gin@v1.9.1" in by_purl
-    # unpinned range is not invented
     assert not any("requests" in (p or "") for p in by_purl)
-    # license only where the lockfile records it
     assert by_purl["pkg:npm/lodash@4.17.21"]["licenses"] == [{"license": {"id": "MIT"}}]
     assert "licenses" not in by_purl["pkg:npm/%40scope/pkg@1.0.0"]
-    # a manifest-only version is labelled as such
     props = {p["name"]: p["value"] for p in by_purl["pkg:composer/monolog/monolog@2.0.0"]["properties"]}
     assert props["narvy:version-source"] == "manifest-range-floor"
     meta = {p["name"]: p["value"] for p in doc["metadata"]["properties"]}
@@ -104,7 +99,6 @@ def test_sign_and_verify_roundtrip(project, tmp_path):
     doc = sbom.sign_document(sbom.build_sbom(str(project)), sbom.load_private_key(str(priv)))
     assert doc["signature"]["algorithm"] == "Ed25519"
     assert doc["signature"]["publicKey"]["kty"] == "OKP"
-    # survives a write/read cycle
     out = tmp_path / "s.json"
     sbom.write_json(doc, str(out))
     loaded = json.loads(out.read_text())
@@ -163,8 +157,6 @@ def test_canonical_json_refuses_floats():
         sbom.canonical_json({"a": 1.5})
 
 
-# ---------------------------------------------------------------- CBOM
-
 def _families(doc):
     return {c["name"]: c for c in doc["components"]}
 
@@ -189,7 +181,6 @@ def test_cbom_source_inventory_and_score(tmp_path):
     assert fams["RSA"]["evidence"]["occurrences"][0]["line"] == 4
     assert fams["RSA"]["cryptoProperties"]["algorithmProperties"]["nistQuantumSecurityLevel"] == 0
     assert fams["ML-KEM"]["cryptoProperties"]["algorithmProperties"]["primitive"] == "kem"
-    # 1 PQC family vs 2 quantum-vulnerable families
     assert summary["score"] == 33
     assert summary["vulnerable"] == ["ECDSA", "RSA"] and summary["weak"] == ["MD5"]
     meta = {p["name"]: p["value"] for p in doc["metadata"]["properties"]}
@@ -213,6 +204,32 @@ def test_cbom_bare_words_do_not_match(tmp_path):
     assert summary["occurrences"] == {}
 
 
+@pytest.mark.parametrize("name,text", [
+    ("A.java", 'Cipher.getInstance("AES/GCM/NoPadding");'), ("B.java", 'x = "AES_256/GCM/NoPadding";'),
+    ("K.kt", "setBlockModes(KeyProperties.BLOCK_MODE_GCM)"), ("S.swift", "try AES.GCM.seal(d, using: k)"),
+    ("p.py", "AESGCM(key)"), ("q.py", "AES.new(k, AES.MODE_GCM)"), ("n.js", "createCipheriv('aes-256-gcm', k, iv)"),
+    ("w.js", "subtle.encrypt({name: 'AES-GCM', iv}, k, d)"), ("c.c", "EVP_aes_256_gcm();"),
+    ("r.rs", "Aes256Gcm::new(&key)"), ("c.cs", "new AesGcm(key)"),
+    ("g.go", 'import "crypto/aes"\nfunc f() { cipher.NewGCM(b) }'),
+])
+def test_cbom_lists_aes_gcm_without_touching_the_score(tmp_path, name, text):
+    _write(tmp_path / "app" / name, text + "\n")
+    doc, summary = cbom.build_cbom(str(tmp_path / "app"))
+    assert set(_families(doc)) == {"AES-GCM"} and summary["score"] is None and summary["symmetric"] == ["AES-GCM"]
+    meta = {p["name"]: p["value"] for p in doc["metadata"]["properties"]}
+    assert meta["narvy:symmetric"] == "AES-GCM" and "Not listed: other AES modes" in meta["narvy:scope"]
+
+
+@pytest.mark.parametrize("name,text", [
+    ("A.java", 'Cipher.getInstance("AES/CBC/PKCS5Padding"); // "AES/GCM/NoPadding"'),
+    ("B.java", 'Cipher.getInstance("AES/GCM-SIV/NoPadding");'), ("K.kt", 'val mode = "GCM"; val AES = 1'),
+    ("n.js", "// aes-256-gcm\nlog('use AES-GCM here')"), ("g.go", 'import "x/sm4"\nfunc f() { cipher.NewGCM(b) }'),
+])
+def test_cbom_near_misses_of_aes_gcm(tmp_path, name, text):
+    _write(tmp_path / "app" / name, text + "\n")
+    assert cbom.build_cbom(str(tmp_path / "app"))[1]["occurrences"] == {}
+
+
 def _dex(strings):
     """Minimal dex: header with string_ids, then string_data items (uleb128 length + MUTF-8 + NUL)."""
     header = bytearray(0x70)
@@ -233,10 +250,11 @@ def test_cbom_apk_reads_dex_string_table(tmp_path):
     apk = tmp_path / "a.apk"
     with zipfile.ZipFile(apk, "w") as z:
         z.writestr("classes.dex", _dex(["RSA", "MD5", "Lcom/example/Main;",
-                                        "RSA/ECB/OAEPWithSHA-256AndMGF1Padding", "ML-KEM-768", "ECDSAnot"]))
+                                        "RSA/ECB/OAEPWithSHA-256AndMGF1Padding", "ML-KEM-768", "ECDSAnot",
+                                        "AES/GCM/NoPadding", "GCM"]))
         z.writestr("AndroidManifest.xml", b"")
     doc, summary = cbom.build_cbom(str(apk))
-    assert set(_families(doc)) == {"RSA", "MD5", "ML-KEM"}
+    assert set(_families(doc)) == {"RSA", "MD5", "ML-KEM", "AES-GCM"}
     assert summary["score"] == 50
     assert summary["scanned"] == 1
 
@@ -286,13 +304,10 @@ def test_dex_strings_bad_input():
     assert cbom.dex_strings(b"not a dex") == []
 
 
-# ---------------------------------------------------------------- CLI
-
 def _cli(*args, cwd):
     r = subprocess.run([sys.executable, "-m", "narvy", *args], cwd=cwd, capture_output=True, text=True,
                        env={"PYTHONPATH": str(ROOT), "NARVY_TELEMETRY": "0", "PATH": "/usr/bin:/bin",
                             "HOME": str(cwd), "COLUMNS": "200"})
-    # progress and notes go to stderr; keep one stream for the assertions
     r.stdout = r.stdout + r.stderr
     return r
 
@@ -333,3 +348,11 @@ def test_cli_refuses_non_zip_binary_instead_of_empty_sbom(tmp_path):
         assert r.returncode == 3, r.stdout
         assert "valid .apk/.aab/.ipa" in r.stdout
         assert not (tmp_path / "o.json").exists()
+
+
+def test_cbom_never_copies_a_key_of_the_line(tmp_path):
+    (tmp_path / "a.py").write_text('import hashlib\nx = hashlib.md5("hunter2pass".encode())  # hunter2pass\n')
+    (tmp_path / "B.java").write_text('class B { Object k = f("hunter2pass", "RSA"); }\n')
+    doc, _ = cbom.build_cbom(str(tmp_path))
+    text = json.dumps(doc)
+    assert "hunter2pass" not in text and "hashlib.md5" in text and "RSA" in text

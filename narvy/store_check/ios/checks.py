@@ -1,4 +1,4 @@
-"""App Store readiness checks for IPA files."""
+"""App Store checks on an IPA."""
 from __future__ import annotations
 
 import datetime as dt
@@ -23,7 +23,7 @@ def _rel(ipa: IPA, path: str) -> str:
 
 
 def _declared(ipa: IPA, manifest_paths: List[str]) -> Dict[str, Set[str]]:
-    """category -> declared reason codes, over the given manifests."""
+    """category -> declared reason codes."""
     out: Dict[str, Set[str]] = {}
     for mp in manifest_paths:
         m = ipa.manifests.get(mp)
@@ -41,7 +41,6 @@ def _declared(ipa: IPA, manifest_paths: List[str]) -> Dict[str, Set[str]]:
 
 def _covering_manifests(ipa: IPA, b: Bundle) -> List[str]:
     if b.kind == "dylib":
-        # a loose dylib is included by the bundle whose directory holds it
         owner = max((x for x in ipa.bundles if x.kind != "dylib" and b.path.startswith(x.path)),
                     key=lambda x: len(x.path), default=ipa.main)
         return owner.own_manifests + owner.nested_manifests
@@ -102,7 +101,7 @@ def check_required_reason(ipa: IPA, as_of: dt.date) -> Result:
                 fails.append(Evidence(where, f"{' or '.join(cats)} not declared",
                                       f"imported symbols: {', '.join(either)} (Apple lists them under both categories); "
                                       f"manifests checked: {mtxt}"))
-        # selector evidence (never a fail on its own)
+        # Never a fail on its own.
         sel_cats: Dict[str, List[str]] = {}
         sel_unknown = False
         for sl in b.slices:
@@ -324,7 +323,6 @@ def check_usage_strings(ipa: IPA, as_of: dt.date) -> Result:
                     unknown.append(Evidence(where, f"{k} is empty", "localized InfoPlist.strings may provide the text"))
                 else:
                     fails.append(Evidence(where, f"{k} is empty", "an empty purpose string is treated as missing"))
-        # entitlements of this bundle's executable
         if b.slices is None:
             unknown.append(Evidence(where, "executable not analysed: entitlements unknown", b.load_error))
             continue

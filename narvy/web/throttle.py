@@ -1,10 +1,4 @@
-"""Which web checks got a real answer from the target.
-
-The engine counts an HTTP 429 as an answer and a timed-out request as "no match", so a
-throttled or unreachable target loses findings without any error. Every answer (stored by
-the engine) and every failed request (its error log) is read here, per check, so the scan
-can run the throttled checks again more slowly and say which ones never got a real answer.
-"""
+"""Find which web checks got no real answer, so they can run again more slowly."""
 
 import json
 import os
@@ -12,22 +6,18 @@ import re
 import time
 from typing import Dict, Iterable, List, Optional
 
-# 429 is a throttle. 503 is the other answer rate limiters use, but a page can also really
-# answer 503, so a few of them do not mark a scan incomplete (same floor as the platform).
+# A page can also really answer 503, so a few do not count.
 THROTTLE_STATUSES = (429, 503)
 SERVICE_UNAVAILABLE_MIN = 10
 
 THROTTLE_RETRY_ROUNDS = 2
-# A re-run goes at 80% of the rate the target really answered at in the run before (the rate
-# times the share of real answers), at most half the previous rate, at least a tenth of it.
 THROTTLE_RETRY_HEADROOM = 0.8
-# The rate limit sets the pace; fewer checks in parallel would only add the target's latency.
 THROTTLE_RETRY_CONCURRENCY = 25
-# A re-run slower than this is not started; what it would have covered is reported instead.
+# Seconds.
 THROTTLE_RETRY_MAX_SECONDS = 600
 THROTTLE_WAIT_DEFAULT = 10
 THROTTLE_WAIT_CAP = 60
-# The engine stops scanning a host after this many failed requests (its default).
+# The engine's own default.
 ENGINE_MAX_HOST_ERRORS = 30
 
 _RESPONSE_DUMP = re.compile(
@@ -39,7 +29,7 @@ _STATUS_LINE = re.compile(r"\AHTTP/[0-9.]+ (\d{3})")
 
 
 def _parse_dumps(text: str, by_id: Dict[str, Dict[int, int]], retry_after: Optional[int]) -> Optional[int]:
-    """Count the answers dumped in `text` into `by_id`; the largest Retry-After seen."""
+    """Count the answers into `by_id`; returns the largest Retry-After."""
     matches = list(_RESPONSE_DUMP.finditer(text))
     for i, m in enumerate(matches):
         tid = m.group(1).strip().lower()
@@ -56,17 +46,16 @@ def _parse_dumps(text: str, by_id: Dict[str, Dict[int, int]], retry_after: Optio
 
 
 def read_stored_answers(resp_dir: str) -> Dict:
-    """{"by_id": {template_id: {status: count}}, "retry_after": max seconds or None}."""
+    """{"by_id": {template_id: {status: count}}, "retry_after": seconds or None}."""
     drain = AnswerDrain(resp_dir, delete=False)
     return drain.finish()
 
 
 class AnswerDrain:
-    """Reads the answers the engine stores, and deletes each file once read, so the folder
-    never holds more than a few seconds of answers."""
+    """Reads the engine's answer files and deletes them as it goes."""
 
     INTERVAL = 2.0
-    # A file written less than this long ago may still be being written: left for later.
+    # Seconds: a newer file may still be being written.
     MIN_AGE = 1.0
 
     def __init__(self, resp_dir: str, delete: bool = True):
@@ -97,7 +86,6 @@ class AnswerDrain:
         self.peak_bytes = max(self.peak_bytes, held)
 
     def run(self, stop) -> None:
-        """Drain every INTERVAL seconds until `stop` (a threading.Event) is set."""
         while not stop.wait(self.INTERVAL):
             self.drain(self.MIN_AGE)
 
@@ -106,13 +94,12 @@ class AnswerDrain:
         return {"by_id": self.by_id, "retry_after": self.retry_after}
 
 
-# Error log entries of these protocols are about HTTP requests; a refused TLS handshake of a
-# TLS check is that check's answer, not a lost request.
+# A refused TLS handshake is an answer, not a lost request.
 _HTTP_ERROR_TYPES = ("http", "")
 
 
 def read_error_log(path: str) -> Dict[str, int]:
-    """{template path: failed HTTP request count} from the engine's error log."""
+    """{template path: failed request count}."""
     out: Dict[str, int] = {}
     try:
         with open(path, encoding="utf-8", errors="replace") as fh:
@@ -140,7 +127,6 @@ _OTHER_PROTOCOL_KEYS = {"ssl", "network", "tcp", "dns", "file", "headless", "web
 
 
 def template_is_http(path: str) -> bool:
-    """The template sends HTTP requests only (its answers are what the ledger can see)."""
     try:
         with open(path, encoding="utf-8", errors="replace") as fh:
             keys = set(_PROTOCOL_KEY.findall(fh.read()))
@@ -150,13 +136,11 @@ def template_is_http(path: str) -> bool:
 
 
 def raw_answer_status(raw: Dict) -> Optional[int]:
-    """HTTP status of the answer a finding was matched on, when the engine kept it."""
     m = _STATUS_LINE.match(str(raw.get("response") or "").lstrip())
     return int(m.group(1)) if m else None
 
 
 def template_id(path: str) -> str:
-    """The `id:` of a template file; the file name when it cannot be read."""
     try:
         with open(path, encoding="utf-8", errors="replace") as fh:
             m = _TEMPLATE_ID.search(fh.read(8192))
@@ -168,8 +152,6 @@ def template_id(path: str) -> str:
 
 
 class AnswerLedger:
-    """Per check: what the target answered in the last run of that check."""
-
     def __init__(self):
         self._ids: Dict[str, str] = {}
         self._state: Dict[str, Dict] = {}
@@ -195,15 +177,12 @@ class AnswerLedger:
         return self._http[key]
 
     def record(self, rnd: Dict, round_templates: Iterable[str]) -> None:
-        # Only HTTP checks: a TLS or other non-HTTP check has no stored HTTP answer, and a
-        # refused handshake is its answer.
         round_templates = [p for p in round_templates if self._is_http(p)]
         answers = (rnd.get("answers") or {}).get("by_id") or {}
         errors = rnd.get("errors") or {}
         known = {self._id(p) for p in round_templates}
         errors_by_id: Dict[str, int] = {}
-        # The engine sends one request for checks that would send the same one, and files the
-        # answer (or the failure) under the group, not under a check.
+        # The engine groups identical requests and files the answer under the group.
         shared = {"answers": 0, "429": 0, "503": 0, "errors": 0}
         for path, n in errors.items():
             tid = self._id(path) if path else ""
@@ -218,7 +197,6 @@ class AnswerLedger:
                 shared["503"] += codes.get(503, 0)
         shared_trouble = bool(shared["429"] or shared["503"] or shared["errors"])
         first = not self._state
-        # Past its error budget the engine skips the host: checks with no answer never ran.
         stopped = sum(errors.values()) >= ENGINE_MAX_HOST_ERRORS
         silent = 0
         for path in round_templates:
@@ -236,9 +214,7 @@ class AnswerLedger:
                 "429": codes.get(429, 0),
                 "503": codes.get(503, 0),
                 "errors": n_errors,
-                # Its answer may be one of the shared ones that was throttled or failed.
                 "shared": shared_trouble and not n_answers and not n_errors,
-                # Answered through a shared request, every one of which got a real answer.
                 "shared_ok": (not shared_trouble and bool(shared["answers"])
                               and not n_answers and not n_errors),
             }
@@ -266,7 +242,6 @@ class AnswerLedger:
         return bool(s["429"] or s["503"] or s["errors"] or s["shared"])
 
     def lost_kind(self) -> str:
-        """How the checks still without a real answer lost it: throttled, dropped or both."""
         lost = [x for x in self._state.values() if self._is_lost(x)]
         throttled = any(x["429"] or x["503"] for x in lost) or (
             any(x["shared"] for x in lost) and bool(self._shared["429"] or self._shared["503"]))
@@ -284,18 +259,15 @@ class AnswerLedger:
         return [p for p in templates if self._id(p) in lost]
 
     def answered(self, tid: str) -> bool:
-        """The check's last run got real answers only (no throttle, no failure)."""
         s = self._state.get((tid or "").lower())
         return bool(s) and (s["answers"] > 0 or s["shared_ok"]) and not self._is_lost(s)
 
     def next_rate(self, rate: int) -> int:
-        """The rate of the next re-run, from the share of real answers in the last run."""
         rate = max(1, int(rate))
         measured = int(rate * self.last_real_share * THROTTLE_RETRY_HEADROOM)
         return max(1, rate // 10, min(rate // 2, measured))
 
     def requests_per_check(self) -> float:
-        """Answers plus failures per check, over every check run so far (at least 1)."""
         s = list(self._state.values())
         if not s:
             return 1.0
@@ -306,8 +278,6 @@ class AnswerLedger:
         return max(1, min(int(ra), THROTTLE_WAIT_CAP))
 
     def is_503_limiter(self) -> bool:
-        """The target answered 503 to many checks of the first run: its 503s are throttling,
-        not pages that really answer 503."""
         return self.first_round_503 >= SERVICE_UNAVAILABLE_MIN
 
     def throttle_answer(self, status: Optional[int]) -> bool:
@@ -335,10 +305,8 @@ class AnswerLedger:
             "throttled_checks": sum(1 for x in s if x["429"] or x["503"]),
             "failed_requests": sum(x["errors"] for x in s) + sh["errors"],
             "unanswered_checks": sum(1 for x in s if x["errors"] and not (x["429"] or x["503"])),
-            # Checks that shared a request with others whose answer was lost: maybe affected.
             "shared_checks": shared_checks if shared_throttled else 0,
             "shared_unanswered_checks": 0 if shared_throttled else shared_checks,
-            # Only when the last run stopped and checks are still without an answer.
             "engine_stopped": (self.last_round_errors >= ENGINE_MAX_HOST_ERRORS
                                and bool(self._lost())),
             "rate_limited": (n429 > 0 or n503 >= SERVICE_UNAVAILABLE_MIN
@@ -348,7 +316,6 @@ class AnswerLedger:
 
 
 def coverage_notes(summary: Dict) -> List[Dict]:
-    """Coverage gaps left after the re-runs, worded like the platform's coverage notes."""
     notes: List[Dict] = []
     total = summary.get("checks") or 0
     reruns = summary.get("reruns") or 0
@@ -396,7 +363,6 @@ def coverage_notes(summary: Dict) -> List[Dict]:
 
 
 def recovered_note(summary: Dict) -> Optional[str]:
-    """Said when throttled checks were run again and all got a real answer."""
     lost = summary.get("first_pass_lost_checks") or 0
     if not lost or any(summary.get(k) for k in (
             "rate_limited", "throttled_checks", "shared_checks", "unanswered_checks",

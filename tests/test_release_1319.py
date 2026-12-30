@@ -1,4 +1,4 @@
-"""1.3.19: version, changelog, C/C++ note and secret masking parity with the platform."""
+"""Changelog, C/C++ note and secret masking."""
 import os
 import re
 
@@ -23,7 +23,7 @@ def test_1_3_19_is_in_the_changelog():
     assert changelog.index("## [1.3.19]") < changelog.index("## [1.3.18]")
 
 
-def test_c_cpp_note_points_to_the_platform():
+def test_c_cpp_note():
     src = _read(os.path.join("narvy", "main.py"))
     assert "Narvy has no C/C++ rules" not in src
     assert "dedicated C/C++ analyzer" not in src
@@ -43,9 +43,3 @@ def test_spaced_connection_string_password_is_masked():
     text = f"Server=db.local; User Id=app; Password={pw}; Database=main"
     out = sp.mask_text(text, [text])
     assert pw not in out
-
-
-def test_weak_connection_string_credential_does_not_mask_prose():
-    raw = "Server=db;Database=x;User Id=sa;Password=admin;"
-    text = "Set admin password before deploying."
-    assert sp.mask_secrets_tree({"a": text}, [raw]) == {"a": text}

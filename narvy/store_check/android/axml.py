@@ -1,11 +1,4 @@
-"""Parser for Android binary XML (AXML), as found in APK files.
-
-Implements the subset of the ResXMLTree format from AOSP
-(frameworks/base/libs/androidfw/include/androidfw/ResourceTypes.h) needed to
-rebuild an element tree: string pool, resource map, namespace and element
-chunks. Malformed input raises AXMLError; the caller turns that into a
-"not determined" verdict, never into a guess.
-"""
+"""Android binary XML reader (AOSP ResourceTypes.h)."""
 from __future__ import annotations
 
 import struct
@@ -25,7 +18,6 @@ RES_XML_RESOURCE_MAP_TYPE = 0x0180
 
 UTF8_FLAG = 0x100
 
-# Res_value data types
 TYPE_NULL = 0x00
 TYPE_REFERENCE = 0x01
 TYPE_ATTRIBUTE = 0x02
@@ -69,7 +61,7 @@ class StringPool:
         b = self._buf
         try:
             if self._utf8:
-                # utf16 length (skipped), then utf8 byte length
+                # UTF-16 length (skipped), then UTF-8 byte length.
                 n = b[p]
                 p += 2 if n & 0x80 else 1
                 n = b[p]
@@ -171,7 +163,6 @@ def parse_axml(buf: bytes) -> Element:
             if pool is not None and stack:
                 data_i = struct.unpack_from("<I", buf, off + chsize)[0]
                 stack[-1].text += pool.get(data_i)
-        # unknown chunks are skipped
         off += csize
     if root is None:
         raise AXMLError("no root element")

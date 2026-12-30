@@ -1,4 +1,4 @@
-"""Check whether an ELF has any function the stack protector would have instrumented."""
+"""Does a native library hold code the stack protector would cover?"""
 from __future__ import annotations
 
 import logging
@@ -10,21 +10,21 @@ logger = logging.getLogger(__name__)
 from .externals import binparse
 BINPARSE_AVAILABLE = binparse is not None
 
-# Cap pure-Python decoding on very large .text sections.
+# Decoding is slow in Python.
 _MAX_TEXT_SCAN_BYTES = 8 * 1024 * 1024
 
 
 def _aarch64_takes_stack_address(code: bytes) -> bool:
-    """AArch64 is fixed-width, so every 4-byte aligned word is an instruction."""
+    """Instructions are fixed-width."""
     for off in range(0, min(len(code), _MAX_TEXT_SCAN_BYTES) // 4 * 4, 4):
         w = struct.unpack_from("<I", code, off)[0]
-        # ADD (immediate), 64-bit; mask covers both shift forms.
+        # ADD (immediate), 64-bit.
         if (w & 0xFF800000) == 0x91000000:
             rd, rn = w & 0x1F, (w >> 5) & 0x1F
-            # Rd 31/29 are sp/frame-pointer setup, not an escaping address.
+            # 31 and 29 are the stack and frame pointers.
             if rd not in (29, 31) and rn in (29, 31):
                 return True
-        # SUB (immediate), 64-bit: a slot below the frame pointer.
+        # SUB (immediate), 64-bit.
         elif (w & 0xFF800000) == 0xD1000000:
             rd, rn = w & 0x1F, (w >> 5) & 0x1F
             if rd not in (29, 31) and rn == 29:
@@ -33,9 +33,8 @@ def _aarch64_takes_stack_address(code: bytes) -> bool:
 
 
 def _arm32_takes_stack_address(code: bytes) -> bool:
-    """ARM32 mixes A32 and Thumb-2 in one .text, so both decodings are scanned."""
+    """A32 and Thumb-2 are mixed: try both."""
     limit = min(len(code), _MAX_TEXT_SCAN_BYTES)
-    # A32
     for off in range(0, limit // 4 * 4, 4):
         w = struct.unpack_from("<I", code, off)[0]
         rd = (w >> 12) & 0xF
@@ -48,14 +47,13 @@ def _arm32_takes_stack_address(code: bytes) -> bool:
             return True
         if (w & 0x0FEF0FFF) == 0x01A0000D:               # MOV Rd, sp
             return True
-    # Thumb-2
     for off in range(0, limit - 1, 2):
         h = struct.unpack_from("<H", code, off)[0]
         if 0xA800 <= h <= 0xAFFF:                        # ADD Rd, SP, #imm8*4
             return True
         if (h & 0xFF78) == 0x4668:                       # MOV Rd, SP
             return True
-        # ADD.W Rd, SP, #const (T3) and ADDW Rd, SP, #imm12 (T4).
+        # ADD.W Rd, SP, #const and ADDW Rd, SP, #imm12.
         if h in (0xF10D, 0xF50D, 0xF20D, 0xF60D) and off + 3 < limit:
             h2 = struct.unpack_from("<H", code, off + 2)[0]
             if ((h2 >> 8) & 0xF) != 13:
@@ -64,7 +62,7 @@ def _arm32_takes_stack_address(code: bytes) -> bool:
 
 
 def has_instrumentable_stack_code(binary) -> Optional[bool]:
-    """Does this ELF hold a function `-fstack-protector-strong` would instrument? True: absent `__stack_chk_fail` means protector off; False: proves nothing; None: no analysis. Never raises."""
+    """False and None prove nothing. Never raises."""
     if not BINPARSE_AVAILABLE or binary is None:
         return None
     try:
@@ -82,7 +80,7 @@ def has_instrumentable_stack_code(binary) -> Optional[bool]:
                 code = bytes(section.content)
                 break
         if not code:
-            # A missing .text is "no analysis"; an empty one is a real verdict.
+            # A missing .text is "not analysed", an empty one is a real answer.
             return None if code is None else False
         return decode(code)
     except Exception as e:  # pragma: no cover

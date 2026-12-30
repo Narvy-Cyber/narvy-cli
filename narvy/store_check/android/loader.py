@@ -1,5 +1,4 @@
-"""Load an Android container (APK, AAB, or a split-APK set such as .apks/.xapk/.apkm)
-into a normalized in-memory view used by the checks."""
+"""Load an APK, AAB or split-APK set in memory."""
 from __future__ import annotations
 
 import re
@@ -21,11 +20,11 @@ class AndroidLoadError(Exception):
 
 @dataclass
 class NativeLib:
-    container_label: str  # e.g. "base.apk" or "" for the main file
-    path: str  # path inside that container
+    container_label: str  # "" for the main file
+    path: str
     abi: str
-    stored: bool  # uncompressed in the zip
-    data_offset: Optional[int]  # absolute data offset inside its container
+    stored: bool
+    data_offset: Optional[int]  # inside its container
     read_head: Callable[[int], bytes]
     size: int
 
@@ -43,7 +42,6 @@ class AndroidApp:
     read_xml: Callable[[str], Element]
     native_libs: List[NativeLib] = field(default_factory=list)
     notes: List[str] = field(default_factory=list)
-    # for apk/apks: whether zip alignment of native libs is meaningful
     zip_alignment_relevant: bool = True
 
     @property
@@ -61,7 +59,7 @@ def _apk_view(arc: Archive, label: str):
     if arc.has("resources.arsc"):
         try:
             table = ResourceTable(arc.read("resources.arsc"))
-        except (AXMLError, ArchiveError, Exception):  # noqa: BLE001 - any parse failure = unresolvable
+        except (AXMLError, ArchiveError, Exception):  # noqa: BLE001
             table = None
 
     def resolve(rid: int) -> List[Value]:
@@ -110,7 +108,7 @@ def load_android(arc: Archive) -> AndroidApp:
             return table.resolve(rid) if table is not None else []
 
         def read_xml(path: str) -> Element:
-            # resource paths in resources.pb are module-relative ("res/xml/x.xml")
+            # Paths in resources.pb are relative to the module.
             full = path if path.startswith("base/") else "base/" + path
             return parse_xmlnode(arc.read(full))
 
@@ -126,13 +124,13 @@ def load_android(arc: Archive) -> AndroidApp:
             libs.append(NativeLib("", name, m.group(1), info.compress_type == 0, None,
                                   (lambda n, _p=name: arc.read_head(_p, n)), info.file_size))
         app = AndroidApp("aab", manifest, "base/manifest/AndroidManifest.xml", resolve, read_xml, libs)
-        # Google Play builds the APKs from the bundle and handles their zip alignment.
+        # Google Play aligns the APKs it builds from a bundle.
         app.zip_alignment_relevant = False
         return app
 
     apk_names = [n for n in names if n.lower().endswith(".apk") and "/" not in n.strip("/")]
     bundletool_splits = [n for n in names if n.startswith("splits/") and n.lower().endswith(".apk")]
-    if bundletool_splits:  # bundletool .apks: use the split set, ignore standalones/
+    if bundletool_splits:
         apk_names = bundletool_splits
     if apk_names:
         base = None

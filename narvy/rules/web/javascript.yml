@@ -1,9 +1,6 @@
 # Narvy JavaScript / TypeScript security rules (.js/.jsx/.ts/.tsx).
-# Injection rules run in taint mode and pin the vulnerable arg with focus-metavariable.
 
 rules:
-
-# CLEARTEXT HTTP
 
   - id: narvy.javascript.transport.cleartext-http-literal.cleartext-http-literal
     message: Cleartext HTTP URL detected. Traffic to this endpoint is unencrypted and vulnerable to MITM (eavesdropping, tampering,
@@ -101,8 +98,6 @@ rules:
             metavariable: $VAR
             regex: (?i)^.*(url|uri|endpoint|href|host|server|api|base|webhook|callback|origin|location|proxy)$
 
-# CORS ORIGIN REFLECTION
-
   - id: narvy.javascript.cors.origin-callback-always-allows.origin-callback-always-allows
     message: >-
       The CORS origin callback calls back with `true` unconditionally,
@@ -174,9 +169,6 @@ rules:
           - pattern: $RES.setHeader('Access-Control-Allow-Origin', $REQ.headers.origin)
           - pattern: $RES.set("Access-Control-Allow-Origin", $REQ.headers.origin)
 
-# EXPRESS SECURITY HARDENING
-
-  # 1. Helmet with Content-Security-Policy explicitly disabled.
   - id: narvy.javascript.database.mongodb-uri-without-auth.mongodb-uri-without-auth
     message: >-
       MongoDB connection string has no user:password credentials, so it
@@ -217,12 +209,8 @@ rules:
           - pattern: "'$URI'"
       - metavariable-regex:
           metavariable: $URI
-          # mongodb:// or mongodb+srv:// with a host but NO "@" (credentials).
           regex: ^mongodb(\+srv)?://(?!.*@)[a-zA-Z0-9._-]+(:[0-9]+)?(/[a-zA-Z0-9._-]*)?$
 
-# HARDCODED KDF FALLBACK
-
-  # Rule 1: env-fallback fed into `crypto.createHash(...).update(...)`
   - id: narvy.javascript.crypto.hardcoded-env-fallback-to-hash.hardcoded-env-fallback-to-hash
     message: >-
       Hardcoded fallback secret '$LITERAL' is used when the environment
@@ -259,26 +247,22 @@ rules:
         - https://datatracker.ietf.org/doc/html/rfc5869
     patterns:
       - pattern-either:
-          # Variant 1: `||` operator
           - pattern: |
               $CRYPTO.createHash($ALGO).update(process.env.$ENV || "$LITERAL")
           - pattern: |
               $CRYPTO.createHash($ALGO).update(process.env.$ENV || '$LITERAL')
           - pattern: |
               $CRYPTO.createHash($ALGO).update(process.env[$X] || "$LITERAL")
-          # Variant 2: `??` nullish coalescing
           - pattern: |
               $CRYPTO.createHash($ALGO).update(process.env.$ENV ?? "$LITERAL")
           - pattern: |
               $CRYPTO.createHash($ALGO).update(process.env.$ENV ?? '$LITERAL')
           - pattern: |
               $CRYPTO.createHash($ALGO).update(process.env[$X] ?? "$LITERAL")
-          # Variant 3: ternary
           - pattern: |
               $CRYPTO.createHash($ALGO).update(process.env.$ENV ? process.env.$ENV : "$LITERAL")
           - pattern: |
               $CRYPTO.createHash($ALGO).update(process.env.$ENV ? process.env.$ENV : '$LITERAL')
-          # Variant 4: two-statement (split hash chain)
           - pattern: |
               $HASH = $CRYPTO.createHash($ALGO)
               ...
@@ -287,7 +271,6 @@ rules:
               $HASH = $CRYPTO.createHash($ALGO)
               ...
               $HASH.update(process.env.$ENV ?? "$LITERAL")
-          # Variant 5: separate-assign (let K=env.X; if (!K) K="lit"; ...update(K))
           - pattern: |
               $K = process.env.$ENV
               ...
@@ -300,7 +283,6 @@ rules:
               if (!$K) { $K = "$LITERAL" }
               ...
               $CRYPTO.createHash($ALGO).update($K)
-          # Variant 6: chained-var (const K = env.X; const F = K || "lit"; update(F))
           - pattern: |
               $K = process.env.$ENV
               ...
@@ -313,7 +295,6 @@ rules:
               $F = $K ?? "$LITERAL"
               ...
               $CRYPTO.createHash($ALGO).update($F)
-          # Variant 7: ternary in assignment chained to hash
           - pattern: |
               $K = process.env.$ENV ? process.env.$ENV : "$LITERAL"
               ...
@@ -322,7 +303,6 @@ rules:
           metavariable: $LITERAL
           regex: ^[A-Za-z0-9 _!@#$%^&*()+=,.:?<>\[\]{}|/\\-]{1,64}$
 
-  # Rule 2: env-fallback as symmetric-cipher key / HMAC key
   - id: narvy.javascript.crypto.hardcoded-env-fallback-to-cipher-key.hardcoded-env-fallback-to-cipher-key
     message: >-
       Hardcoded fallback secret '$LITERAL' from `process.env.$ENV` is passed
@@ -349,7 +329,6 @@ rules:
         - Hard-coded Credentials
     patterns:
       - pattern-either:
-          # `||` operator
           - pattern: |
               $CRYPTO.createCipheriv($ALGO, process.env.$ENV || "$LITERAL", ...)
           - pattern: |
@@ -358,19 +337,16 @@ rules:
               $CRYPTO.createHmac($ALGO, process.env.$ENV || "$LITERAL")
           - pattern: |
               $CRYPTO.createCipher($ALGO, process.env.$ENV || "$LITERAL")
-          # `??` nullish
           - pattern: |
               $CRYPTO.createCipheriv($ALGO, process.env.$ENV ?? "$LITERAL", ...)
           - pattern: |
               $CRYPTO.createDecipheriv($ALGO, process.env.$ENV ?? "$LITERAL", ...)
           - pattern: |
               $CRYPTO.createHmac($ALGO, process.env.$ENV ?? "$LITERAL")
-          # Ternary
           - pattern: |
               $CRYPTO.createHmac($ALGO, process.env.$ENV ? process.env.$ENV : "$LITERAL")
           - pattern: |
               $CRYPTO.createCipheriv($ALGO, process.env.$ENV ? process.env.$ENV : "$LITERAL", ...)
-          # Two-statement: separate-assign
           - pattern: |
               $K = process.env.$ENV
               ...
@@ -383,7 +359,6 @@ rules:
               if (!$K) { $K = "$LITERAL" }
               ...
               $CRYPTO.createHmac($ALGO, $K)
-          # Chained-var
           - pattern: |
               $K = process.env.$ENV
               ...
@@ -406,7 +381,6 @@ rules:
           metavariable: $LITERAL
           regex: ^[A-Za-z0-9 _!@#$%^&*()+=,.:?<>\[\]{}|/\\-]{1,64}$
 
-  # Rule 3: env-fallback fed into KDF (HKDF / PBKDF2 / scrypt)
   - id: narvy.javascript.crypto.hardcoded-env-fallback-to-kdf.hardcoded-env-fallback-to-kdf
     message: >-
       Hardcoded fallback secret '$LITERAL' is used as input keying material
@@ -432,7 +406,6 @@ rules:
         - Hard-coded Credentials
     patterns:
       - pattern-either:
-          # Direct call with `||`
           - pattern: |
               $CRYPTO.hkdfSync($ALGO, Buffer.from(process.env.$ENV || "$LITERAL", ...), ...)
           - pattern: |
@@ -443,7 +416,6 @@ rules:
               $CRYPTO.pbkdf2Sync(process.env.$ENV || "$LITERAL", ...)
           - pattern: |
               $CRYPTO.scryptSync(process.env.$ENV || "$LITERAL", ...)
-          # Direct call with `??`
           - pattern: |
               $CRYPTO.hkdfSync($ALGO, Buffer.from(process.env.$ENV ?? "$LITERAL", ...), ...)
           - pattern: |
@@ -452,12 +424,10 @@ rules:
               $CRYPTO.pbkdf2Sync(process.env.$ENV ?? "$LITERAL", ...)
           - pattern: |
               $CRYPTO.scryptSync(process.env.$ENV ?? "$LITERAL", ...)
-          # Ternary
           - pattern: |
               $CRYPTO.pbkdf2Sync(process.env.$ENV ? process.env.$ENV : "$LITERAL", ...)
           - pattern: |
               $CRYPTO.scryptSync(process.env.$ENV ? process.env.$ENV : "$LITERAL", ...)
-          # Two-step pattern: assign IKM from env-fallback, then use in KDF
           - pattern: |
               $IKM = Buffer.from(process.env.$ENV || "$LITERAL", ...)
               ...
@@ -466,7 +436,6 @@ rules:
               $IKM = Buffer.from(process.env.$ENV ?? "$LITERAL", ...)
               ...
               $CRYPTO.hkdfSync($ALGO, $IKM, ...)
-          # Separate-assign feeding KDF
           - pattern: |
               $K = process.env.$ENV
               ...
@@ -479,7 +448,6 @@ rules:
               if (!$K) { $K = "$LITERAL" }
               ...
               $CRYPTO.hkdfSync($ALGO, $K, ...)
-          # Chained-var feeding KDF
           - pattern: |
               $K = process.env.$ENV
               ...
@@ -496,7 +464,6 @@ rules:
           metavariable: $LITERAL
           regex: ^[A-Za-z0-9 _!@#$%^&*()+=,.:?<>\[\]{}|/\\-]{1,64}$
 
-  # Rule 4: single-hash-as-KDF (weak KDF - CWE-916)
   - id: narvy.javascript.crypto.single-hash-as-kdf.single-hash-as-kdf
     message: >-
       A single SHA-1 / SHA-256 / MD5 round is used to derive an encryption
@@ -555,7 +522,6 @@ rules:
           metavariable: $H
           regex: ^['"](md5|sha1|sha-?1|sha256|sha-?256)['"]$
 
-  # Rule 5: env-fallback fed into jwt.sign / jwt.verify
   - id: narvy.javascript.crypto.hardcoded-env-fallback-to-jwt-sign.hardcoded-env-fallback-to-jwt-sign
     message: >-
       Hardcoded fallback secret '$LITERAL' is used as the JWT signing key
@@ -586,7 +552,6 @@ rules:
         - Hard-coded Credentials
     patterns:
       - pattern-either:
-          # jwt.sign / jsonwebtoken.sign - `||` operator
           - pattern: |
               $JWT.sign($PAYLOAD, process.env.$ENV || "$LITERAL", ...)
           - pattern: |
@@ -595,36 +560,30 @@ rules:
               $JWT.sign($PAYLOAD, process.env.$ENV || '$LITERAL', ...)
           - pattern: |
               $JWT.sign($PAYLOAD, process.env.$ENV || '$LITERAL')
-          # jwt.sign - `??` nullish
           - pattern: |
               $JWT.sign($PAYLOAD, process.env.$ENV ?? "$LITERAL", ...)
           - pattern: |
               $JWT.sign($PAYLOAD, process.env.$ENV ?? "$LITERAL")
-          # jwt.verify - `||`
           - pattern: |
               $JWT.verify($TOKEN, process.env.$ENV || "$LITERAL", ...)
           - pattern: |
               $JWT.verify($TOKEN, process.env.$ENV || "$LITERAL")
           - pattern: |
               $JWT.verify($TOKEN, process.env.$ENV || '$LITERAL')
-          # jwt.verify - `??`
           - pattern: |
               $JWT.verify($TOKEN, process.env.$ENV ?? "$LITERAL", ...)
           - pattern: |
               $JWT.verify($TOKEN, process.env.$ENV ?? "$LITERAL")
-          # Ternary
           - pattern: |
               $JWT.sign($PAYLOAD, process.env.$ENV ? process.env.$ENV : "$LITERAL", ...)
           - pattern: |
               $JWT.verify($TOKEN, process.env.$ENV ? process.env.$ENV : "$LITERAL", ...)
-          # Separate-assign feeding jwt.sign
           - pattern: |
               $K = process.env.$ENV
               ...
               if (!$K) { $K = "$LITERAL" }
               ...
               $JWT.sign($PAYLOAD, $K, ...)
-          # Chained-var feeding jwt.sign
           - pattern: |
               $K = process.env.$ENV
               ...
@@ -641,7 +600,6 @@ rules:
           metavariable: $LITERAL
           regex: ^[A-Za-z0-9 _!@#$%^&*()+=,.:?<>\[\]{}|/\\-]{1,64}$
 
-  # Rule 6: env-fallback fed into Web Crypto API (crypto.subtle)
   - id: narvy.javascript.crypto.hardcoded-env-fallback-to-web-crypto.hardcoded-env-fallback-to-web-crypto
     message: >-
       Hardcoded fallback secret '$LITERAL' is fed into the Web Crypto API
@@ -668,12 +626,10 @@ rules:
         - Hard-coded Credentials
     patterns:
       - pattern-either:
-          # crypto.subtle.importKey called directly with env-fallback string
           - pattern: |
               $SUBTLE.importKey($FORMAT, process.env.$ENV || "$LITERAL", ...)
           - pattern: |
               $SUBTLE.importKey($FORMAT, process.env.$ENV ?? "$LITERAL", ...)
-          # Wrapped in TextEncoder().encode(...) (the canonical browser shape)
           - pattern: |
               $SUBTLE.importKey($FORMAT, new TextEncoder().encode(process.env.$ENV || "$LITERAL"), ...)
           - pattern: |
@@ -682,7 +638,6 @@ rules:
               $SUBTLE.importKey($FORMAT, new TextEncoder().encode(process.env.$ENV || '$LITERAL'), ...)
           - pattern: |
               $SUBTLE.importKey($FORMAT, new TextEncoder().encode(process.env.$ENV ?? '$LITERAL'), ...)
-          # Two-statement: encode into local, then importKey
           - pattern: |
               $RAW = new TextEncoder().encode(process.env.$ENV || "$LITERAL")
               ...
@@ -691,7 +646,6 @@ rules:
               $RAW = new TextEncoder().encode(process.env.$ENV ?? "$LITERAL")
               ...
               $SUBTLE.importKey($FORMAT, $RAW, ...)
-          # Separate-assign feeding Web Crypto
           - pattern: |
               $K = process.env.$ENV
               ...
@@ -702,8 +656,6 @@ rules:
           metavariable: $LITERAL
           regex: ^[A-Za-z0-9 _!@#$%^&*()+=,.:?<>\[\]{}|/\\-]{1,64}$
 
-  # Rule 7: bare-literal secret reaching a JWT sign/verify call (no env var
-  # at all). Covers jsonwebtoken, jose and passport-jwt in one taint rule.
   - id: narvy.javascript.crypto.hardcoded-jwt-sign-secret.hardcoded-jwt-sign-secret
     message: A hardcoded string literal secret reaches a JWT signing or verification call (jsonwebtoken, jose, or passport-jwt).
       The literal is a public constant baked into the source - anyone who reads it can forge valid tokens (CWE-321 / CWE-798).
@@ -762,8 +714,6 @@ rules:
 
           '
       - focus-metavariable: $SECRET
-
-# JWT SESSION
 
   - id: narvy.javascript.jwt.sign-alg-none.sign-alg-none
     message: >-
@@ -856,7 +806,6 @@ rules:
           - pattern: |
               {..., cookie: {..., secure: false, ...}, ...}
 
-  # Rule 1b: cookie security options omitted, not just false; scoped to session() calls.
   - id: narvy.javascript.session.cookie-security-options-omitted.cookie-security-options-omitted
     message: >-
       express-session is configured with the cookie security options
@@ -888,26 +837,19 @@ rules:
     patterns:
       - pattern: session($OPTS)
       - pattern-either:
-          # secure never mentioned in the cookie block (block itself may
-          # be missing entirely - that also satisfies "not mentioned").
           - patterns:
               - pattern: session($OPTS)
               - pattern-not: |
                   session({..., cookie: {..., secure: $S, ...}, ...})
-          # httpOnly never mentioned.
           - patterns:
               - pattern: session($OPTS)
               - pattern-not: |
                   session({..., cookie: {..., httpOnly: $H, ...}, ...})
-          # sameSite never mentioned.
           - patterns:
               - pattern: session($OPTS)
               - pattern-not: |
                   session({..., cookie: {..., sameSite: $SS, ...}, ...})
 
-# MISC SECURITY
-
-  # Rule 1: prototype pollution via merge of request body
   - id: narvy.javascript.misc.prototype-pollution-merge-reqbody.prototype-pollution-merge-reqbody
     message: >-
       Request-derived data (`req.body` / `req.query` / `req.params`) is
@@ -944,7 +886,6 @@ rules:
           - pattern: merge($TARGET, $REQ.body)
           - pattern: deepmerge($TARGET, $REQ.body)
 
-  # Rule 2: ReDoS - RegExp from unsanitized input; focus pins the PATTERN arg.
   - id: narvy.javascript.misc.redos-dynamic-regexp.redos-dynamic-regexp
     message: >-
       A request-derived value (`req.body` / `req.query` / `req.params`)
@@ -986,8 +927,6 @@ rules:
               metavariable: $KIND
               regex: ^(body|params|query)$
     pattern-sanitizers:
-      # Regex-escaping the value makes every metacharacter literal, which
-      # removes the attacker's ability to introduce backtracking.
       - pattern: escapeRegExp(...)
       - pattern: escapeRegex(...)
       - pattern: escapeStringRegexp(...)
@@ -1006,12 +945,11 @@ rules:
               if (!$ALLOW.includes($V)) return ...;
               ...
     pattern-sinks:
-      # First argument only - see the conversion note above.
+      # First argument only.
       - patterns:
           - pattern: new RegExp($SINK, ...)
           - focus-metavariable: $SINK
 
-  # Rule 3: mass assignment via ORM create/update of raw request body
   - id: narvy.javascript.misc.mass-assignment-orm-reqbody.mass-assignment-orm-reqbody
     message: >-
       An ORM `.create()` / `.update()` call is passed the raw request body
@@ -1042,7 +980,6 @@ rules:
           - pattern: $MODEL.findByIdAndUpdate($ID, $REQ.body, ...)
           - pattern: $MODEL.findOneAndUpdate($COND, $REQ.body, ...)
 
-  # Rule 4: world-writable file permissions
   - id: narvy.javascript.misc.insecure-file-permission.insecure-file-permission
     message: >-
       `fs.chmod` / `fs.chmodSync` sets world-writable (and often
@@ -1079,9 +1016,6 @@ rules:
           - pattern: fsPromises.chmod($PATH, 0o777)
           - pattern: fsPromises.chmod($PATH, 0o666)
 
-# OPEN REDIRECT
-
-  # 1. Server-side: res.redirect with an unvalidated request value.
   - id: narvy.javascript.openredirect.res-redirect-request-value.res-redirect-request-value
     message: >-
       res.redirect is called with a request-derived value used directly
@@ -1128,8 +1062,6 @@ rules:
       - pattern-not-inside: |
           if (<... $V.startsWith("/") ...>) { ... }
 
-  # 2. Client-side: location assigned from a URL parameter (DOM open
-  #    redirect).
   - id: narvy.javascript.openredirect.dom-location-from-url-param.dom-location-from-url-param
     message: >-
       window.location (or .href) is assigned a value read straight from
@@ -1166,9 +1098,6 @@ rules:
       - pattern: window.location.assign($SINK)
       - pattern: window.location.replace($SINK)
 
-# PATH TRAVERSAL
-
-  # 1. fs.* sink fed by a path built from request data.
   - id: narvy.javascript.pathtraversal.fs-read-write-tainted-path.fs-read-write-tainted-path
     message: >-
       A filesystem call (readFile/writeFile/unlink/createReadStream) is
@@ -1222,7 +1151,6 @@ rules:
         - "**/tests/**"
         - "**/__tests__/**"
 
-  # 2. res.sendFile with a path built from request data.
   - id: narvy.javascript.pathtraversal.sendfile-tainted-path.sendfile-tainted-path
     message: >-
       res.sendFile is called with a path built from a request field via
@@ -1253,8 +1181,6 @@ rules:
           regex: ^(query|params|body)$
       - pattern-not-inside: |
           if (<... $REQ.$KIND.$X.includes("..") ...>) { ... }
-
-# POSTMESSAGE
 
   - id: narvy.javascript.postmessage.wildcard-target-origin.wildcard-target-origin
     message: >-
@@ -1329,9 +1255,6 @@ rules:
       - pattern-not: |
           addEventListener("message", ($EVT) => { <... $EVT.origin ...> })
 
-# SQL CONCAT
-
-  # Rule 2a: string-concat user input into .query/.execute/.raw (taint); focus $SINK, SQL-looking regex, receiver-scoped.
   - id: narvy.javascript.sqli.user-input-concat-query.user-input-concat-query
     message: >-
       User input from the request flows into a SQL string built by
@@ -1360,8 +1283,6 @@ rules:
         - https://cwe.mitre.org/data/definitions/89.html
         - https://owasp.org/www-community/attacks/SQL_Injection
     pattern-sources:
-      # Whole request container, so destructuring propagates taint.
-      # Receiver name is constrained to cut false positives.
       - patterns:
           - pattern-either:
               - pattern: $REQ.body
@@ -1372,40 +1293,33 @@ rules:
           - metavariable-regex:
               metavariable: $REQ
               regex: ^(req|request|_req|ctx|httpRequest|httpReq)$
-      # Two-level access keeps the pre-taint rule's unconstrained receiver.
       - patterns:
           - pattern: $REQ.$KIND.$X
           - metavariable-regex:
               metavariable: $KIND
               regex: ^(body|params|query|headers|cookies)$
-      # AWS Lambda proxy-integration handler event.
       - patterns:
           - pattern: $EVENT.$EKIND
           - metavariable-regex:
               metavariable: $EKIND
               regex: ^(queryStringParameters|pathParameters|multiValueQueryStringParameters|multiValueHeaders)$
       - pattern: JSON.parse($EVENT.body)
-      # Raw (unparsed) Lambda body. Receiver pinned to event-shaped names,
-      # because a bare `$X.body` also matches an OUTBOUND response body.
+      # A bare `$X.body` would also match an outbound response.
       - patterns:
           - pattern: $EVENT.body
           - metavariable-regex:
               metavariable: $EVENT
               regex: ^(event|evt|_event|lambdaEvent|apiEvent)$
     pattern-sanitizers:
-      # Numeric coercion makes SQL metacharacters unrepresentable.
       - pattern: parseInt(...)
       - pattern: parseFloat(...)
       - pattern: Number(...)
       - pattern: BigInt(...)
-      # Driver-provided escaping (mysql/mysql2 escape+escapeId, pg
-      # escapeLiteral/escapeIdentifier, SqlString.escape, knex .escape).
       - pattern: escape(...)
       - pattern: $M.escape(...)
       - pattern: $M.escapeId(...)
       - pattern: $M.escapeLiteral(...)
       - pattern: $M.escapeIdentifier(...)
-      # Allow-list / validator guards (wrapping-if and negated early-return).
       - patterns:
           - pattern: $V
           - pattern-inside: |
@@ -1437,8 +1351,6 @@ rules:
               - pattern: $CONN.execute($SINK, ...)
               - pattern: $CONN.raw($SINK, ...)
           - focus-metavariable: $SINK
-          # Concatenation only; the template-literal shape is the sibling
-          # rule user-input-template-query.
           - metavariable-pattern:
               metavariable: $SINK
               pattern: $A + $B
@@ -1446,7 +1358,6 @@ rules:
               metavariable: $SINK
               regex: '(?is).*\b(select|insert|update|delete|drop|alter|create|merge|truncate)\b.*'
 
-  # Rule 2b: template-literal user input into .query/.execute/.raw; tagged templates not matched.
   - id: narvy.javascript.sqli.user-input-template-query.user-input-template-query
     message: >-
       User input from the request is interpolated into a template-literal
@@ -1490,8 +1401,7 @@ rules:
               metavariable: $EKIND
               regex: ^(queryStringParameters|pathParameters|multiValueQueryStringParameters|multiValueHeaders)$
       - pattern: JSON.parse($EVENT.body)
-      # Raw (unparsed) Lambda body. Receiver pinned to event-shaped names,
-      # because a bare `$X.body` also matches an OUTBOUND response body.
+      # A bare `$X.body` would also match an outbound response.
       - patterns:
           - pattern: $EVENT.body
           - metavariable-regex:
@@ -1538,12 +1448,10 @@ rules:
               - pattern: $CONN.execute($SINK, ...)
               - pattern: $CONN.raw($SINK, ...)
           - focus-metavariable: $SINK
-          # Template-literal shape and the SQL-looking check in one regex.
           - metavariable-regex:
               metavariable: $SINK
               regex: '(?is)^`.*\b(select|insert|update|delete|drop|alter|create|merge|truncate)\b.*'
 
-  # Rule 2c: SQL built into a variable then passed to sink; syntactic, requires request data + a SQL keyword in one RHS.
   - id: narvy.javascript.sqli.user-input-concat-query-var-indirect.user-input-concat-query-var-indirect
     message: >-
       A SQL string that concatenates / interpolates request data
@@ -1572,7 +1480,6 @@ rules:
         - https://owasp.org/www-community/attacks/SQL_Injection
     patterns:
       - pattern-either:
-          # concatenation carrying request data + a SQL-keyword string
           - patterns:
               - pattern: |
                   $Q = <... $REQ.$KIND.$X ...>
@@ -1585,7 +1492,6 @@ rules:
               - metavariable-regex:
                   metavariable: $SQL
                   regex: '(?is).*\b(select|insert|update|delete|drop|alter|create|merge|truncate)\b.*'
-          # template literal carrying request data
           - patterns:
               - pattern: |
                   $Q = <... $REQ.$KIND.$X ...>
@@ -1604,8 +1510,6 @@ rules:
       - metavariable-regex:
           metavariable: $M
           regex: ^(query|execute|raw)$
-
-# SQLI ORM
 
   - id: narvy.javascript.sqli.sequelize-literal-tainted.sequelize-literal-tainted
     message: >-
@@ -1651,8 +1555,6 @@ rules:
               - metavariable-regex:
                   metavariable: $KIND
                   regex: ^(query|params|body|headers|cookies)$
-          # AWS Lambda handler taint source (see user-input-concat-query for
-          # the nesting rationale).
           - patterns:
               - pattern-either:
                   - pattern: sequelize.literal("$SQL" + $EVENT.$EKIND.$X + ...)
@@ -1705,8 +1607,6 @@ rules:
               - metavariable-regex:
                   metavariable: $KIND
                   regex: ^(query|params|body|headers|cookies)$
-          # AWS Lambda handler taint source (see user-input-concat-query for
-          # the nesting rationale).
           - patterns:
               - pattern-either:
                   - pattern: |
@@ -1716,8 +1616,6 @@ rules:
               - metavariable-regex:
                   metavariable: $EKIND
                   regex: ^(queryStringParameters|pathParameters|headers|multiValueQueryStringParameters|multiValueHeaders)$
-
-# SSRF REQUEST
 
   - id: narvy.javascript.ssrf.request-url-from-user.request-url-from-user
     message: >-
@@ -1753,8 +1651,6 @@ rules:
       - pattern: request.params.$P
       - pattern: $CTX.request.query.$Q
     pattern-sanitizers:
-      # An allow-list / URL-validator guard (safeFetch wrappers, host/scheme
-      # validators) is the canonical SSRF mitigation and kills the taint.
       - pattern: safeFetch(...)
       - pattern: isAllowedUrl(...)
       - pattern: isAllowedHost(...)
@@ -1766,7 +1662,6 @@ rules:
           - pattern-inside: |
               if (<... $ALLOW.includes(...) ...>) { ... }
     pattern-sinks:
-      # Every sink pins focus $SINK to the URL arg; $HTTP scoped to http/https.
       - patterns:
           - pattern: $HTTP.get($SINK, ...)
           - focus-metavariable: $SINK
@@ -1797,7 +1692,6 @@ rules:
       - patterns:
           - pattern: got.get($SINK, ...)
           - focus-metavariable: $SINK
-      # Scope request($SINK, ...) to a request/needle/node-fetch client assigned to a local.
       - patterns:
           - pattern: $REQ($SINK, ...)
           - focus-metavariable: $SINK
@@ -1813,7 +1707,6 @@ rules:
       - patterns:
           - pattern: needle($M, $SINK, ...)
           - focus-metavariable: $SINK
-      # needle method-style helpers; identifier must be a local from require("needle").
       - patterns:
           - pattern: $NEEDLE.$METHOD($SINK, ...)
           - focus-metavariable: $SINK
@@ -1827,8 +1720,6 @@ rules:
           - pattern-inside: |
               $NEEDLE = require("needle");
               ...
-
-# SSTI
 
   - id: narvy.javascript.ssti.template-engine-compiles-request-data.template-engine-compiles-request-data
     message: >-
@@ -1909,9 +1800,6 @@ rules:
           metavariable: $KIND
           regex: ^(query|params|body)$
 
-# WEAK CRYPTO CIPHER
-
-  # Rule 1: weak cipher algorithm / ECB mode
   - id: narvy.javascript.crypto.weak-cipher-createcipheriv.weak-cipher-createcipheriv
     message: >-
       Weak or broken cipher algorithm passed to crypto.createCipheriv /
@@ -1946,7 +1834,6 @@ rules:
           metavariable: $ALGO
           regex: ^(?i).*(des|rc4|arcfour|-ecb|^ecb).*$
 
-  # Rule 1b: GCM decipher never finalized; without .final() tampered ciphertext decrypts.
   - id: narvy.javascript.crypto.gcm-decrypt-missing-final.gcm-decrypt-missing-final
     message: >-
       A GCM-mode decipher is created and fed ciphertext via .update(), but
@@ -1980,7 +1867,6 @@ rules:
           ...
           $DECIPHER.final(...)
 
-  # Rule 1c: deprecated createCipher/createDecipher derives a static IV from the key.
   - id: narvy.javascript.crypto.deprecated-cipher-static-iv.deprecated-cipher-static-iv
     message: >-
       crypto.createCipher()/createDecipher() is deprecated and derives the
@@ -2015,7 +1901,6 @@ rules:
           - pattern: $CRYPTO.createCipher($ALGO, ...)
           - pattern: $CRYPTO.createDecipher($ALGO, ...)
 
-  # Rule 1d: GCM auth tag from request data used without a length check.
   - id: narvy.javascript.crypto.gcm-tag-unvalidated-length.gcm-tag-unvalidated-length
     message: >-
       A GCM auth tag taken directly from request data is passed to
@@ -2051,7 +1936,6 @@ rules:
       - pattern-not-inside: |
           if (<... $LEN.length ...>) { ... }
 
-  # Rule 2: Math.random() feeding a token / secret / password variable
   - id: narvy.javascript.crypto.math-random-security-token.math-random-security-token
     message: >-
       `Math.random()` is assigned to a variable whose name indicates
@@ -2087,7 +1971,6 @@ rules:
           metavariable: $TOKEN
           regex: (?i)(token|secret|password|passwd|pwd|otp|session|nonce|apikey|api_key|csrf|auth)
 
-  # Rule 3: undersized RSA key generation
   - id: narvy.javascript.crypto.weak-rsa-keysize.weak-rsa-keysize
     message: >-
       RSA key pair generated with `modulusLength` below 2048 bits. Keys
@@ -2118,9 +2001,6 @@ rules:
           metavariable: $N
           comparison: $N < 2048
 
-# WEAK CRYPTO
-
-  # Rule 1a: Node crypto.createHash('md5' | 'sha1')
   - id: narvy.javascript.crypto.weak-hash-create-hash.weak-hash-create-hash
     message: >-
       Weak hash MD5/SHA1 used via crypto.createHash. Both algorithms are
@@ -2156,7 +2036,6 @@ rules:
           metavariable: $ALGO
           regex: ^(?i)(md5|md4|md2|sha-?1)$
 
-  # Rule 1b: crypto-js MD5 / SHA1 module method
   - id: narvy.javascript.crypto.weak-hash-crypto-js.weak-hash-crypto-js
     message: >-
       Weak hash MD5/SHA1 used via crypto-js. Both algorithms are
@@ -2184,7 +2063,6 @@ rules:
           - pattern: $CRYPTOJS.HmacMD5(...)
           - pattern: $CRYPTOJS.HmacSHA1(...)
 
-  # Rule 1c: node-forge md5 / sha1
   - id: narvy.javascript.crypto.weak-hash-forge.weak-hash-forge
     message: >-
       Weak hash MD5/SHA1 used via node-forge. Both algorithms are
@@ -2212,7 +2090,6 @@ rules:
           - pattern: forge.md.md5.create()
           - pattern: forge.md.sha1.create()
 
-  # Rule 1d: Web Crypto subtle.digest with SHA-1
   - id: narvy.javascript.crypto.weak-hash-web-crypto.weak-hash-web-crypto
     message: >-
       Weak hash SHA-1 used via Web Crypto API (crypto.subtle.digest).
@@ -2240,8 +2117,6 @@ rules:
       - metavariable-regex:
           metavariable: $ALGO
           regex: ^(?i)(sha-?1|md5)$
-
-# WEAK TLS
 
   - id: narvy.javascript.tls.reject-unauthorized-disabled.reject-unauthorized-disabled
     message: 'TLS certificate validation is disabled via `rejectUnauthorized: false`. This accepts ANY certificate, including
@@ -2348,9 +2223,6 @@ rules:
           metavariable: $V
           regex: (?i)^(SSLv2|SSLv3|SSLv23_method|TLSv1|TLSv1_method|TLSv1\.0|TLSv1\.1|TLSv1_1_method)$
 
-# XSS DOM
-
-  # Rule 1: innerHTML / outerHTML assignment
   - id: narvy.javascript.xss.dom-innerhtml-assign.dom-innerhtml-assign
     message: Assignment to `.innerHTML` / `.outerHTML` with a non-literal value. The browser parses this value as HTML, so if
       it contains attacker-controlled data this is DOM-based XSS (CWE-79). Use `.textContent` for plain text, or sanitize with
@@ -2531,7 +2403,6 @@ rules:
             metavariable: $LIT
             regex: <[a-zA-Z]
 
-  # Rule 2: insertAdjacentHTML
   - id: narvy.javascript.xss.insert-adjacent-html.insert-adjacent-html
     message: >-
       `insertAdjacentHTML()` with a non-literal HTML fragment. Like
@@ -2560,7 +2431,6 @@ rules:
       - pattern-not: $EL.insertAdjacentHTML($POS, `...`)
       - pattern-not: $EL.insertAdjacentHTML($POS, $SANITIZER.sanitize(...))
 
-  # Rule 3: document.write / document.writeln
   - id: narvy.javascript.xss.document-write.document-write
     message: >-
       `document.write()` / `document.writeln()` with a non-literal argument.
@@ -2592,7 +2462,6 @@ rules:
       - pattern-not: document.write(`...`)
       - pattern-not: document.writeln(`...`)
 
-  # Rule 4: jQuery .html()
   - id: narvy.javascript.xss.jquery-html.jquery-html
     message: >-
       jQuery `.html()` called with a non-literal argument. Unlike `.text()`,
@@ -2628,7 +2497,6 @@ rules:
           patterns:
             - pattern-not: "..."
 
-  # Rule 5: React dangerouslySetInnerHTML without a recognized sanitizer
   - id: narvy.javascript.xss.react-dangerously-set-innerhtml.react-dangerously-set-innerhtml
     message: >-
       `dangerouslySetInnerHTML` is set to a value that does not come from a
@@ -2659,9 +2527,6 @@ rules:
       - pattern-not: '<$EL dangerouslySetInnerHTML={{__html: $ANY.sanitize(...)}} />'
       - pattern-not: '<$EL dangerouslySetInnerHTML={{__html: sanitizeHtml(...)}} />'
 
-# XSS
-
-  # Reflected request value written into an HTML response (taint); focus $SINK, HTML-context regex; res.json/res.render excluded.
   - id: narvy.javascript.xss.reflected-request-value-in-html-response.reflected-request-value-in-html-response
     message: >-
       A request value (query/params/body/headers/cookies) reaches an HTML
@@ -2717,7 +2582,6 @@ rules:
       - pattern: encodeURI(...)
       - pattern: parseInt(...)
       - pattern: Number(...)
-      # JSON.stringify output is used for embedding data, not raw markup.
       - pattern: JSON.stringify(...)
     pattern-sinks:
       - patterns:
@@ -2737,7 +2601,6 @@ rules:
         - "**/*.test.js"
         - "**/*.test.ts"
 
-  # Rule 6b: reflected value built into a variable then written to response; requires request value + HTML markup in one RHS.
   - id: narvy.javascript.xss.reflected-request-value-in-html-response-var-indirect.reflected-request-value-in-html-response-var-indirect
     message: >-
       A request value (query/params/body/headers/cookies) is concatenated /
@@ -2765,7 +2628,6 @@ rules:
         - https://cwe.mitre.org/data/definitions/79.html
     patterns:
       - pattern-either:
-          # concatenation carrying request data + an HTML-markup string
           - patterns:
               - pattern: |
                   $H = <... $REQ.$KIND.$X ...>
@@ -2778,7 +2640,6 @@ rules:
               - metavariable-regex:
                   metavariable: $MARKUP
                   regex: '(?s).*<\s*[a-zA-Z!/].*'
-          # template literal carrying request data, markup in its text
           - patterns:
               - pattern: |
                   $H = `...${$REQ.$KIND.$X}...`
@@ -2808,8 +2669,6 @@ rules:
         - "**/*.test.js"
         - "**/*.test.ts"
 
-  # Rule 7: Angular DomSanitizer.
-  # bypassSecurityTrust*() with a non-literal argument.
   - id: narvy.javascript.xss.angular-bypass-security-trust.angular-bypass-security-trust
     message: Angular's DomSanitizer.bypassSecurityTrust*() is called with a non-literal value. These methods exist specifically
       to turn OFF Angular's built-in sanitization for the value they wrap - marking attacker-influenced data as "trusted" reintroduces
@@ -2849,8 +2708,6 @@ rules:
     - pattern-not: $SANITIZER.bypassSecurityTrustScript("...")
     - pattern-not: $SANITIZER.bypassSecurityTrustStyle("...")
     - pattern-not-regex: (?s)[\w$.]*\.bypassSecurityTrust(Html|Url|ResourceUrl|Script|Style)\(\s*`[^`$]*`\s*\)
-
-# XXE
 
   - id: narvy.javascript.xxe.libxmljs-noent-enabled.libxmljs-noent-enabled
     message: >-
@@ -2918,9 +2775,6 @@ rules:
           - pattern: '$LIBXML.parseXml($DATA, {..., dtdvalid: true, ...})'
           - pattern: '$LIBXML.parseXmlString($DATA, {..., dtdvalid: true, ...})'
 
-# COMMAND INJECTION
-
-  # 1. exec / execSync with request data concatenated into the command.
   - id: narvy.javascript.cmdi.child-process-exec-concat.child-process-exec-concat
     message: >-
       A request-derived value is concatenated into the command string
@@ -2971,11 +2825,9 @@ rules:
                       $V = $REQ.$KIND.$X
                       ...
                       $CP.execSync(`...${$V}...`)
-                  # Destructured `const { exec } = require('child_process')` then bare exec(), gated on the taint shape.
                   - pattern: exec("$CMD" + $REQ.$KIND.$X, ...)
                   - pattern: exec("$CMD" + $REQ.$KIND.$X + ..., ...)
                   - pattern: exec(`...${$REQ.$KIND.$X}...`, ...)
-                  # Taint last with nothing after it; covers receiver, destructured execSync, one level of indirection.
                   - pattern: $CP.exec("$CMD" + $REQ.$KIND.$X, ...)
                   - pattern: $CP.execSync("$CMD" + $REQ.$KIND.$X)
                   - pattern: execSync("$CMD" + $REQ.$KIND.$X)
@@ -2998,7 +2850,6 @@ rules:
               - metavariable-regex:
                   metavariable: $KIND
                   regex: ^(query|params|body|headers|cookies)$
-          # AWS Lambda taint source: event.queryStringParameters/.pathParameters/.headers into the command string.
           - patterns:
               - pattern-either:
                   - pattern: $CP.exec("$CMD" + $EVENT.$EKIND.$X + ..., ...)
@@ -3019,12 +2870,10 @@ rules:
               - metavariable-regex:
                   metavariable: $EKIND
                   regex: ^(queryStringParameters|pathParameters|headers|multiValueQueryStringParameters|multiValueHeaders)$
-          # event.body is flat, own branch with no $EKIND regex.
           - pattern-either:
               - pattern: $CP.exec("$CMD" + $EVENT.body + ..., ...)
               - pattern: $CP.exec("$CMD" + JSON.parse($EVENT.body).$X + ..., ...)
 
-  # 2. spawn/execFile with shell: true and a tainted command/argument.
   - id: narvy.javascript.cmdi.spawn-shell-true-tainted.spawn-shell-true-tainted
     message: >-
       child_process.spawn/execFile is called with `shell: true` and a
@@ -3053,7 +2902,6 @@ rules:
       - pattern: req.query.$Q
       - pattern: req.params.$P
       - pattern: req.body.$B
-      # AWS Lambda taint source, additional to the Express req source above.
       - pattern: event.queryStringParameters.$Q
       - pattern: event.pathParameters.$P
       - pattern: event.body
@@ -3065,7 +2913,6 @@ rules:
               - pattern: '$CP.spawn($CMD, [..., $SINK, ...], {..., shell: true, ...})'
               - pattern: '$CP.execFile($SINK, ..., {..., shell: true, ...})'
 
-  # 3. spawn/spawnSync with shell: true, untainted broad companion to the tainted rule.
   - id: narvy.javascript.lang.security.spawn-shell-true.spawn-shell-true
     message: >-
       spawn / spawnSync called with `{shell: true}` runs the command
@@ -3098,12 +2945,6 @@ rules:
           - pattern: |
               spawnSync($X, $Y, {..., shell: true, ...})
 
-# Dynamic code execution (eval / new Function / vm module / setTimeout with
-# a string) is covered separately in code_injection.yml in this same pack.
-
-# CODE INJECTION
-
-  # Rule 1: eval() with non-literal argument
   - id: narvy.javascript.code-injection.eval-non-literal.eval-non-literal
     message: >-
       `eval()` called with a non-literal argument. eval() executes its
@@ -3132,7 +2973,6 @@ rules:
       - pattern-not: eval("...")
       - pattern-not: eval(`...`)
 
-  # Rule 2: new Function(...) with non-literal body
   - id: narvy.javascript.code-injection.dynamic-function-constructor.dynamic-function-constructor
     message: '`new Function(...)` constructs and compiles a function from string arguments at runtime - functionally equivalent
       to eval(). If any argument (especially the final one, the function body) is attacker-influenced this is remote code execution
@@ -3166,7 +3006,6 @@ rules:
     - pattern-not: new Function("...", "...", "...")
     - pattern-not: new Function("...", "...", "...", "...")
 
-  # Rule 3: vm module running non-literal script string
   - id: narvy.javascript.code-injection.vm-run-non-literal.vm-run-non-literal
     message: >-
       Node `vm` module executes a non-literal script string
@@ -3200,7 +3039,6 @@ rules:
       - pattern-not: vm.runInContext("...", ...)
       - pattern-not: vm.runInThisContext("...", ...)
 
-  # Rule 4: setTimeout/setInterval with a string (implicit eval)
   - id: narvy.javascript.code-injection.settimeout-string-arg.settimeout-string-arg
     message: >-
       `setTimeout` / `setInterval` called with a STRING as the first
@@ -3230,10 +3068,6 @@ rules:
           - pattern: setInterval($X + ..., $MS)
           - pattern: setInterval(`...${$Y}...`, $MS)
 
-# ADDITIONAL COVERAGE: JWT verification, token storage, headless-browser
-# SSRF, javascript: URIs, jQuery markup sinks, unsafe deserialization, ReDoS.
-
-  # jwt.decode() where jwt.verify() belongs: fires only when the token is request-derived and no .verify() appears in the enclosing function.
   - id: narvy.javascript.jwt.decode-without-verify.decode-without-verify
     message: >-
       A request-supplied JWT is parsed with `jwt.decode()` and no
@@ -3286,7 +3120,6 @@ rules:
           - metavariable-regex:
               metavariable: $JWT
               regex: ^(jwt|jsonwebtoken|jsonWebToken|JWT|jwtLib)$
-          # A .verify() anywhere in the function clears the finding; free $V receiver also matches wrappers.
           - pattern-not-inside: |
               function $F(...) {
                 ...
@@ -3329,7 +3162,6 @@ rules:
         - "**/*.spec.js"
         - "**/*.spec.ts"
 
-  # Bearer/refresh token in localStorage: readable by any script, no expiry/HttpOnly/SameSite; key-name allow-list separates credentials from UI state.
   - id: narvy.javascript.jwt.token-in-localstorage.token-in-localstorage
     message: An authentication token is written to `localStorage`. Anything stored there is readable by every script on the
       origin, survives the browser session, and cannot be protected with HttpOnly/SameSite - so a single XSS anywhere on the
@@ -3382,7 +3214,6 @@ rules:
         metavariable: $KEY
         regex: (?i)^[a-z0-9_.-]*(jwt|access[_-]?token|id[_-]?token|refresh[_-]?token|bearer|auth[_-]?token|session[_-]?token|api[_-]?key)[a-z0-9_.-]*$
 
-  # Authorization decision on a client-side decoded (unverified) JWT claim; fires only when the claim drives a conditional and is authz-shaped.
   - id: narvy.javascript.jwt.unverified-claim-authorization.unverified-claim-authorization
     message: >-
       An authorization decision is made on a claim read from a
@@ -3421,7 +3252,6 @@ rules:
           metavariable: $CLAIM
           regex: ^(role|roles|isAdmin|is_admin|admin|scope|scopes|permissions|perms|privileges|isStaff|is_staff|groups)$
 
-  # SSRF via headless browser .goto()/.setContent(): the server fetches the URL; sanitizers mirror request-url-from-user.
   - id: narvy.javascript.ssrf.headless-browser-tainted-url.headless-browser-tainted-url
     message: >-
       A request-derived value reaches a headless-browser navigation sink
@@ -3501,7 +3331,6 @@ rules:
               - pattern: $PAGE.setContent($SINK, ...)
           - focus-metavariable: $SINK
 
-  # `javascript:` URI reaching an href/src sink; regex requires a dynamic part so void(0)/; literals are ignored.
   - id: narvy.javascript.xss.javascript-uri-href-sink.javascript-uri-href-sink
     message: >-
       A `javascript:` URI with an interpolated/concatenated value is
@@ -3540,7 +3369,6 @@ rules:
           metavariable: $X
           regex: '(?s)^["''`]\s*javascript\s*:.*(\$\{|["''`]\s*\+).*'
 
-  # jQuery markup-insertion sinks beyond .html(); guards: string/template arg, contains markup, at least one raw-data operand.
   - id: narvy.javascript.xss.jquery-markup-insertion.jquery-markup-insertion
     message: >-
       A jQuery markup-insertion method is called with an HTML string built
@@ -3568,22 +3396,18 @@ rules:
       - metavariable-regex:
           metavariable: $M
           regex: ^(append|prepend|after|before|replaceWith|wrap|wrapInner)$
-      # Guard 1: a string/template expression, not a node or jQuery object.
       - metavariable-regex:
           metavariable: $ARG
           regex: '(?s)^["''`].*'
-      # Guard 2: it actually contains markup.
       - metavariable-regex:
           metavariable: $ARG
           regex: '(?s).*<\s*[a-zA-Z/].*'
-      # Guard 3: at least one raw-data operand, not only formatted/encoded call results.
       - metavariable-regex:
           metavariable: $ARG
           regex: '(?s).*(\+\s*[A-Za-z_$][A-Za-z0-9_$.\[\]]*\s*(\+|$)|\$\{\s*[A-Za-z_$][A-Za-z0-9_$.\[\]]*\s*\}).*'
       - pattern-not: $EL.$M($SAN.sanitize(...))
       - pattern-not: $EL.$M(DOMPurify.sanitize(...))
 
-  # jQuery selector from a URL fragment; only the sentinel-stripped form (slice/substring/replace/URLSearchParams) can parse as HTML.
   - id: narvy.javascript.xss.jquery-selector-from-url.jquery-selector-from-url
     message: >-
       A jQuery selector is built from a URL fragment/query value whose
@@ -3627,7 +3451,6 @@ rules:
           metavariable: $STRIP
           regex: ^(slice|substring|substr|replace|split)$
 
-  # node-serialize / serialize-to-js .unserialize() eval-s embedded functions (RCE); scoped to receivers imported from those packages.
   - id: narvy.javascript.deserialization.node-serialize-unserialize.node-serialize-unserialize
     message: >-
       `unserialize()` from node-serialize / serialize-to-js is called on a
@@ -3682,7 +3505,6 @@ rules:
               - pattern: require("serialize-to-js").unserialize($X)
           - pattern-not: require("...").unserialize("...")
 
-  # Catastrophic-backtracking regex literal (static ReDoS): a quantified group holding a single quantified atom.
   - id: narvy.javascript.misc.redos-nested-quantifier-literal.redos-nested-quantifier-literal
     message: >-
       Regex literal with a nested quantifier over a single atom (e.g.
@@ -3723,7 +3545,6 @@ rules:
           metavariable: $RE
           regex: '^/.*\((\?:)?(\[[^\]]+\]|\\[dwsSWD]|\.|[A-Za-z0-9])[+*]\)[+*][^+*?].*/[gimsuyd]*$'
 
-  # CORS allow-list regex with an unescaped dot matches attacker domains; regex-on-regex requires the dot followed by a letter, scoped to origin-shaped identifiers.
   - id: narvy.javascript.cors.allowlist-regex-unescaped-dot.allowlist-regex-unescaped-dot
     message: >-
       CORS origin allow-list regex contains an UNESCAPED dot. `.` matches

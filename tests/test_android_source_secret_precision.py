@@ -23,7 +23,6 @@ def _make_repo(root: str) -> None:
     _write(os.path.join(root, "app", "src", "main", "AndroidManifest.xml"),
            '<manifest xmlns:android="http://schemas.android.com/apk/res/android"></manifest>')
     main_java = os.path.join(root, "app", "src", "main", "java", "com", "example")
-    # Preference-key-name constants (FP): the literal echoes the constant name.
     _write(os.path.join(main_java, "ConstantsBase.java"),
            "package com.example;\n"
            "interface ConstantsBase {\n"
@@ -33,29 +32,23 @@ def _make_repo(root: str) -> None:
     _write(os.path.join(main_java, "SettingsStore.kt"),
            "package com.example\n"
            'const val PREF_TRANSLATION_API_KEY = "pref_translation_api_key"\n'
-           # KEY_*-named preference constant holding a settings-key slug (FP).
            'const val KEY_SECRET_TOKEN = "secret_token_pref"\n')
-    # Name-based rule match with a function-call RHS, no string literal (FP).
     _write(os.path.join(main_java, "PirateWeatherService.kt"),
            "package com.example\n"
            "class PirateWeatherService {\n"
            "  val apiKey = getApiKeyOrDefault()\n"
            "  fun getApiKeyOrDefault(): String { return \"\" }\n"
            "}\n")
-    # Genuine hardcoded provider secrets (protected TRUE POSITIVES).
     _write(os.path.join(main_java, "Secrets.kt"),
            "package com.example\n"
            'const val AWS = "AKIAIOSFODNN7EXAMPLE1"\n'
            f'const val STRIPE = "{"sk_live_" + "4eC39HqLyjWDarjtT1zdp7dcXXYYZZ00"}"\n')
-    # Class/type name that merely contains "ApiKey" (FP).
     _write(os.path.join(main_java, "VisualTransformationApiKey.kt"),
            "package com.example\n"
            "class VisualTransformationApiKey : VisualTransformation {\n}\n")
-    # Real embedded secret (protected TRUE POSITIVE).
     _write(os.path.join(main_java, "Retrofit.kt"),
            "package com.example\n"
            'private const val HARDCODED_PASSWORD = "feeder_secret_1234"\n')
-    # Test fixture with an embedded credential (down-ranked, not dropped).
     test_java = os.path.join(root, "app", "src", "androidTest", "java", "com", "example")
     _write(os.path.join(test_java, "BackupHelperTest.java"),
            "package com.example;\n"
@@ -78,20 +71,15 @@ def test_prefkey_echo_and_typename_dropped_real_secret_kept():
         assert result["ok"], result.get("error")
         findings = result["findings"]
 
-        # FPs are gone.
         assert not _by_file(findings, "ConstantsBase.java")
         assert not _by_file(findings, "SettingsStore.kt")  # PREF_ and KEY_ pref keys
         assert not _by_file(findings, "VisualTransformationApiKey.kt")
-        # Function-call RHS (no string literal) must not read as a hardcoded key.
         assert not _by_file(findings, "PirateWeatherService.kt")
 
-        # The real embedded secret is kept. Only its name marks it as a secret
-        # (the value is no provider format / key material), so it is MEDIUM.
         real = _by_file(findings, "Retrofit.kt")
         assert real, "protected true positive HARDCODED_PASSWORD was lost"
         assert all(f["severity"] == "MEDIUM" for f in real)
 
-        # Genuine provider secrets still fire at CRITICAL.
         secrets = _by_file(findings, "Secrets.kt")
         assert any(f["severity"] == "CRITICAL" for f in secrets), "AWS/Stripe secret lost"
 
@@ -112,16 +100,12 @@ def test_echo_helper_unit():
         'const val PREF_TRANSLATION_API_KEY = "pref_translation_api_key"')
     assert source_analyzer._is_prefkey_echo_or_typename(
         'class VisualTransformationApiKey : VisualTransformation {')
-    # KEY_*-named preference constant holding a settings-key slug.
     assert source_analyzer._is_prefkey_echo_or_typename(
         'const val KEY_SECRET_TOKEN = "secret_token_pref"')
-    # A real secret is NOT an echo of its own variable name.
     assert not source_analyzer._is_prefkey_echo_or_typename(
         'private const val HARDCODED_PASSWORD = "feeder_secret_1234"')
 
 
 def test_function_call_rhs_has_no_string_literal():
-    # `val apiKey = getApiKeyOrDefault()` is a function call, not a hardcoded secret.
     assert source_analyzer._has_no_string_literal_rhs('    val apiKey = getApiKeyOrDefault()')
-    # A quoted literal is a real candidate secret.
     assert not source_analyzer._has_no_string_literal_rhs('val apiKey = "AKIAIOSFODNN7EXAMPLE1"')

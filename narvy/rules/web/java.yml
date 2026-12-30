@@ -1,5 +1,4 @@
 # Java security rules, authored by Narvy.
-# Injection, path traversal, XSS, LDAP and XPath, TLS, CSRF, CORS, weak crypto.
 
 rules:
 - id: narvy.java.cmdi.runtime-exec-concat.runtime-exec-concat
@@ -526,11 +525,7 @@ rules:
     confidence: MEDIUM
     technology:
     - java
-  # The finding is the File built from the entry name. $ENTRY must be a zip
-  # entry (getNextEntry / getNextJarEntry / ZipEntry / JarEntry):
-  # `name = file.getName(); new File(dir, name)` on a java.io.File is not Zip Slip.
-  # A canonical-path (or normalized-path) containment check on the File, braced
-  # or `if (...) throw ...;`, clears it.
+  # $ENTRY must be a zip entry, not a java.io.File.
   patterns:
     - pattern-either:
         - patterns:

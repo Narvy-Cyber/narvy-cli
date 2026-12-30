@@ -1,7 +1,4 @@
-"""Format-neutral XML element model used for both binary AXML (APK) and
-protobuf XML (AAB). Attribute identity is the framework resource id when the
-compiler kept it (robust against stripped attribute names), else the name.
-"""
+"""XML element model shared by APK and AAB."""
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -9,8 +6,7 @@ from typing import List, Optional
 
 ANDROID_NS = "http://schemas.android.com/apk/res/android"
 
-# Framework attribute resource ids (android.R.attr), verified against
-# `aapt dump xmltree` output on real APKs.
+# android.R.attr ids.
 ATTR_IDS = {
     "name": 0x01010003,
     "permission": 0x01010006,
@@ -27,15 +23,12 @@ ATTR_IDS = {
     "foregroundServiceType": 0x01010599,
     "versionCode": 0x0101021B,
     "versionName": 0x0101021C,
-    # <uses-permission android:usesPermissionFlags> (R.attr constant 16844356)
     "usesPermissionFlags": 0x01010644,
-    # network security config attributes
-    "cleartextTrafficPermitted": None,  # NSC attrs are not framework attrs
+    "cleartextTrafficPermitted": None,  # matched by name
     "includeSubdomains": None,
 }
 ID_TO_NAME = {v: k for k, v in ATTR_IDS.items() if v is not None}
 
-# Value kinds (normalized)
 K_STRING = "string"
 K_BOOL = "bool"
 K_INT = "int"
@@ -46,8 +39,8 @@ K_OTHER = "other"
 @dataclass
 class Value:
     kind: str
-    data: object  # str for string, bool, int, int resource id for ref
-    raw: str = ""  # textual form when available
+    data: object  # resource id for a reference
+    raw: str = ""
 
     def as_text(self) -> str:
         if self.kind == K_REF:
@@ -80,13 +73,7 @@ class Element:
     text: str = ""
 
     def attr(self, key: str, android_only: bool = True) -> Optional[Value]:
-        """Look an attribute up by android attribute name.
-
-        Framework attributes are matched by resource id only, exactly like the
-        Android package parser (it reads them through R.styleable, i.e. by id,
-        and ignores an attribute whose name matches but whose id does not).
-        Non-framework attributes (network security config) match by name.
-        """
+        """Framework attributes match by resource id only, as Android does."""
         rid = ATTR_IDS.get(key)
         if rid is not None:
             for a in self.attrs:

@@ -1,10 +1,4 @@
-"""Minimal resources.arsc reader: resolves a resource id to its values in every
-configuration. Used only to follow references from the manifest (for example
-android:networkSecurityConfig="@xml/network_security_config" or a boolean
-attribute set through @bool/...). Implements ResTable / ResTable_package /
-ResTable_type from AOSP ResourceTypes.h, including sparse, 16-bit offset and
-compact entries.
-"""
+"""Minimal resources.arsc reader (AOSP ResourceTypes.h)."""
 from __future__ import annotations
 
 import struct
@@ -30,7 +24,7 @@ class ResourceTable:
         if ttype != RES_TABLE_TYPE:
             raise AXMLError("not a resource table")
         self.values_pool: StringPool = None  # type: ignore[assignment]
-        # (pkg_id, type_id) -> list of type chunk offsets
+        # (pkg_id, type_id) -> chunk offsets
         self._types: Dict[Tuple[int, int], List[int]] = {}
         off = thsize
         end = min(tsize, len(buf))
@@ -61,7 +55,7 @@ class ResourceTable:
             p += csize
 
     def resolve(self, res_id: int) -> List[Value]:
-        """All values of a resource across configurations (complex entries skipped)."""
+        """Values across configurations; complex entries are skipped."""
         pkg_id = (res_id >> 24) & 0xFF
         type_id = (res_id >> 16) & 0xFF
         entry_idx = res_id & 0xFFFF
@@ -96,7 +90,7 @@ class ResourceTable:
                 continue
             esize, eflags = struct.unpack_from("<HH", buf, e)
             if eflags & ENTRY_FLAG_COMPACT:
-                # compact entry: key(16) flags(16) data(32); dataType = flags >> 8
+                # Compact entry: key(16) flags(16) data(32).
                 dtype = eflags >> 8
                 data = struct.unpack_from("<I", buf, e + 4)[0]
                 out.append(decode_value(dtype, data, "", self.values_pool))

@@ -1,13 +1,4 @@
-"""1.3.7: app inventory edge cases.
-
-1. an Xcode project whose targets cannot be read, or an XcodeGen project.yml
-   with no .xcodeproj, is an app counted by its folder (with a note);
-2. auxiliary names are words, not substrings, and a distinct identity with no
-   auxiliary word keeps an app whatever its target is called;
-3. a build-output-named folder (www/, build/, dist/...) holding an app
-   identity is read;
-both ways for each: what must count, and what must not.
-"""
+"""App inventory edge cases."""
 from __future__ import annotations
 
 import os
@@ -62,8 +53,6 @@ def _rel(root, apps):
     return sorted(os.path.relpath(d, root) for d, _k, _l in apps)
 
 
-# --- 1. unreadable iOS identity --------------------------------------------
-
 def test_unreadable_xcode_project_is_an_app_by_folder_with_a_note(tmp_path):
     root = str(tmp_path)
     _xc(root, "Rider/Rider.xcodeproj", [("Rider", "application", "com.acme.rider")])
@@ -75,7 +64,7 @@ def test_unreadable_xcode_project_is_an_app_by_folder_with_a_note(tmp_path):
     assert len(plan["chosen"]) == 1
     labels = {os.path.relpath(d, root): lbl for d, _k, lbl in plan["chosen"] + plan["others"]}
     assert labels["Driver"] == "iOS app, identity not readable"
-    notes = cli_main._other_app_notes(root, plan["others"])
+    notes = cli_main._other_app_notes(root, plan)[0]
     assert len(notes) == 1 and "narvy scan" in notes[0]
 
 
@@ -98,8 +87,6 @@ def test_framework_projects_and_xcodegen_frameworks_are_not_apps(tmp_path):
     assert _rel(root, plan["chosen"]) == ["App"] and plan["others"] == []
 
 
-# --- 2. auxiliary names ----------------------------------------------------
-
 @pytest.mark.parametrize("name", ["Contest", "Latest", "Attestation", "TestFlight", "Hostel", "Samplerate"])
 def test_names_containing_aux_substrings_are_apps(name):
     assert not ai.is_aux_app(name, "")
@@ -119,7 +106,6 @@ def test_a_demo_named_target_with_a_clean_distinct_id_is_an_app(tmp_path):
     _xc(root, "DriverDemo/DriverDemo.xcodeproj", [("DriverDemo", "application", "com.acme.driver")])
     plan = _plan(root)
     assert _rel(root, plan["chosen"] + plan["others"]) == ["DriverDemo", "Rider"]
-    # and an Android module named like a demo with a clean id is an app too
     root2 = str(tmp_path / "and")
     _write(root2, "settings.gradle", "include ':app', ':driverdemo'\n")
     _gradle_app(root2, "app", "com.acme.rider")
@@ -144,8 +130,6 @@ def test_a_sample_app_with_a_sample_id_stays_out(tmp_path):
     assert _rel(root, plan["chosen"]) == ["Shop"] and plan["others"] == []
 
 
-# --- 3. build-output-named folders ------------------------------------------
-
 @pytest.mark.parametrize("folder", ["www", "build", "dist", "target"])
 def test_an_app_kept_in_a_build_output_named_folder_is_another_app(tmp_path, folder):
     root = str(tmp_path)
@@ -167,8 +151,6 @@ def test_plain_build_output_is_still_skipped(tmp_path, folder):
     plan = ai.one_app_plan(root, "android-source")
     assert plan["others"] == []
 
-
-# --- 4. the config-secret pass reads config files only ----------------------
 
 def test_config_pass_targets_only_config_files(tmp_path):
     from narvy.web import source_analyzer as sa

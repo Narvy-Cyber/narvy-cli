@@ -1,9 +1,4 @@
-"""User input compared with a hardcoded credential-like string (CWE-798).
-
-`if (input.getText().toString().equals("<literal>"))` ships the expected value
-in the APK. The literal must read as a credential and be more than the
-keyword itself; a comparison that does not involve typed text is out.
-"""
+"""User input compared with a hardcoded credential-like string (CWE-798)."""
 import json
 import os
 import subprocess
@@ -16,7 +11,6 @@ PACK = os.path.join(os.path.dirname(code_engine.__file__), "rules", "android.yml
 
 pytestmark = pytest.mark.skipif(not code_engine.is_available(), reason="engine not installed")
 
-# Values are assembled so secret scanners do not flag this file.
 V1 = "vendor" + "secret" + "key"
 V2 = "Adm1n" + "Passw0rd"
 V3 = "unlock" + "pin" + "1234"

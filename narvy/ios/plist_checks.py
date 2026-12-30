@@ -1,4 +1,4 @@
-"""Info.plist and entitlements checks: ATS, URL schemes and Universal Links."""
+"""Info.plist and entitlements checks."""
 from __future__ import annotations
 
 import glob
@@ -80,12 +80,10 @@ _RULE_DEFS: Dict[str, Dict[str, Any]] = {
 
 
 def get_rule_defs() -> List[Dict[str, Any]]:
-    """All rule definitions this module can emit, for SARIF."""
     return list(_RULE_DEFS.values())
 
 
 def _find_own_info_plists(source_dir: str) -> List[str]:
-    """Info.plist files under source_dir, excluding vendored and build trees."""
     results = []
     for path in glob.iglob(os.path.join(source_dir, "**", "Info.plist"), recursive=True):
         rel = os.path.relpath(path, source_dir)
@@ -97,7 +95,6 @@ def _find_own_info_plists(source_dir: str) -> List[str]:
 
 def _find_entitlements_for(info_plist_path: str, source_dir: str,
                             _all_entitlements_cache: List[str]) -> Optional[str]:
-    """Best-effort entitlements file for an Info.plist (same directory first), or None."""
     same_dir = os.path.dirname(info_plist_path)
     local_matches = glob.glob(os.path.join(same_dir, "*.entitlements"))
     if local_matches:
@@ -126,7 +123,7 @@ def _load_plist(path: str) -> Optional[Dict[str, Any]]:
 def _check_ats(ats: Dict[str, Any], rel_path: str) -> List[Dict[str, Any]]:
     findings = []
     if not ats:
-        # No ATS block means the iOS default (strict, HTTPS-only) applies.
+        # No ATS block: the strict iOS default applies.
         return findings
 
     if ats.get("NSAllowsArbitraryLoads"):
@@ -177,7 +174,7 @@ def _check_url_schemes_and_universal_links(
         extra_desc=f' Declared scheme(s): {", ".join(custom_schemes)}.'))
 
     if entitlements is None:
-        # Universal Links live in entitlements only; without one they can't be ruled out.
+        # Universal Links cannot be ruled out without entitlements.
         return findings
 
     domains = entitlements.get("com.apple.developer.associated-domains", []) or []
@@ -217,7 +214,7 @@ def _make_finding(rule_id: str, file_path: str, line: int,
 
 
 def _key_line(lines: List[str], needle: str, start: int = 0) -> Optional[int]:
-    """1-based line of the first line at or after `start` (0-based) containing needle."""
+    """Lines are 1-based, `start` is 0-based."""
     for i in range(max(start, 0), len(lines)):
         if needle in lines[i]:
             return i + 1
@@ -225,11 +222,9 @@ def _key_line(lines: List[str], needle: str, start: int = 0) -> Optional[int]:
 
 
 def _domain_line(lines: List[str], domain: str, sub_key: str) -> Optional[int]:
-    """Line of `sub_key` inside the NSExceptionDomains entry of `domain` (else the domain key)."""
     dom = _key_line(lines, f"<key>{domain}</key>")
     if dom is None:
         return None
-    # The sub-key sits inside this domain's <dict>; accept it only before the dict closes.
     depth = 0
     for i in range(dom, len(lines)):
         text = lines[i]
@@ -242,10 +237,7 @@ def _domain_line(lines: List[str], domain: str, sub_key: str) -> Optional[int]:
 
 
 def _locate_plist_lines(findings: List[Dict[str, Any]], plist_path: str) -> None:
-    """Replace the placeholder line 1 with the real line of the key in an XML plist.
-
-    Binary plists (or keys not found as text) keep line 1.
-    """
+    """Binary plists keep line 1."""
     try:
         with open(plist_path, "rb") as f:
             raw = f.read()
@@ -278,7 +270,7 @@ def _locate_plist_lines(findings: List[Dict[str, Any]], plist_path: str) -> None
 
 
 def analyze_plist_and_entitlements(source_dir: str) -> Tuple[List[Dict[str, Any]], List[str], int]:
-    """Scan every non-vendored Info.plist. Returns (findings, notes, count)."""
+    """(findings, notes, count)."""
     findings: List[Dict[str, Any]] = []
     notes: List[str] = []
 

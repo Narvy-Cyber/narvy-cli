@@ -16,7 +16,6 @@ class TestWafChallenge429(unittest.TestCase):
         )
 
     def test_429_with_no_body_still_treated_as_challenge(self):
-        # Bare edge 429 with a minimal body.
         self.assertTrue(WebEngineScanner._is_waf_challenge(429, {"Server": "nginx"}, ""))
 
     def test_200_is_not_a_waf_challenge(self):

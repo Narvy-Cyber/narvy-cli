@@ -1,9 +1,4 @@
-"""Status titles: a failure is titled as a failure, citing the value read.
-
-Engine 0.1.0 used one title per check, phrased as the passing state, for every
-status ("[BLOCKER] PLAY-TARGET-SDK: Target API level meets Google Play's current
-requirement"). Since 0.2.0 ``title`` is status-specific and ``requirement``
-keeps the rule text."""
+"""Status titles: a failure is titled as a failure, citing the value read."""
 import json
 
 import builders as B

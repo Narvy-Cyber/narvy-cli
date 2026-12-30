@@ -1,19 +1,16 @@
-"""Recognize report files written by narvy itself, so a re-run never scans them."""
+"""Skip the reports narvy wrote itself."""
 import json
 import os
 from typing import Dict, Optional, Set
 
-# A real report of ours is far below this; bigger files are left to the rules.
 _MAX_REPORT_BYTES = 256 * 1024 * 1024
 
 _output_path: Optional[str] = None
 _cache: Dict[str, bool] = {}
-# Report files whose findings were dropped this run, for the end-of-scan note.
 SKIPPED: Set[str] = set()
 
 
 def set_output_path(path: Optional[str]) -> None:
-    """The --file target of this run: whatever it holds now gets overwritten."""
     global _output_path
     _output_path = os.path.realpath(path) if path and path != "-" else None
 
@@ -37,7 +34,6 @@ def _has_narvy_marker(data) -> bool:
 
 
 def is_own_report(path: str) -> bool:
-    """True for this run's --file target or a JSON/SARIF/HTML report narvy wrote."""
     try:
         real = os.path.realpath(path)
     except (OSError, ValueError):
@@ -55,7 +51,6 @@ def is_own_report(path: str) -> bool:
                     f.seek(0)
                     result = _has_narvy_marker(json.load(f))
                 elif head.lstrip().lower().startswith(b"<!doctype html"):
-                    # `narvy scan -o html` (narvy.html_report)
                     result = b'<meta name="generator" content="Narvy CLI' in head
     except (OSError, ValueError, RecursionError):
         result = False
@@ -64,7 +59,6 @@ def is_own_report(path: str) -> bool:
 
 
 def drop_own_reports(findings, target_dir: str):
-    """Findings minus those inside narvy report files, for a source-directory scan."""
     kept = []
     for f in findings:
         fp = f.get("file_path") or ""

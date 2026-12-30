@@ -1,36 +1,19 @@
-"""Apple App Store requirements, transcribed from Apple's official pages.
-
-Every value below was read on 2026-10-04 from the URL next to it.
-"""
+"""Apple App Store requirements. The source of each is the URL next to it."""
 from __future__ import annotations
 
 import datetime as _dt
 
 RETRIEVED = "2026-10-04"
 
-# --- SDK / Xcode minimum for uploads -----------------------------------------
-# https://developer.apple.com/news/upcoming-requirements/
-#   "Apps uploaded to App Store Connect must be built with Xcode 26 or later
-#    using an SDK for iOS 26, iPadOS 26, tvOS 26, visionOS 26, or watchOS 26."
-#    (effective April 28, 2026)
-#   "Apps uploaded to App Store Connect must be built with Xcode 15 for iOS 17
-#    ... starting April 29, 2024." (still listed on the same page)
-#   Xcode 16 / iOS 18 SDK from April 24, 2025: Apple news item of that period,
-#   no longer listed on the page; referenced in Apple Developer Forums thread
-#   https://developer.apple.com/forums/thread/780321. Only used for --as-of
-#   dates before 2026-04-28.
 SDK_REQ_URL = "https://developer.apple.com/news/upcoming-requirements/"
 SDK_TIMELINE = [
-    # (effective date, minimum SDK major, minimum Xcode major)
+    # (effective date, minimum SDK, minimum Xcode)
     (_dt.date(2024, 4, 29), 17, 15),
     (_dt.date(2025, 4, 24), 18, 16),
     (_dt.date(2026, 4, 28), 26, 26),
 ]
 
 
-# Same page, read 2026-10-04:
-#   "iOS and iPadOS minimum system requirements. Since September 9, 2026. iOS and
-#    iPadOS apps uploaded to App Store Connect must target iOS 13 or later."
 MIN_OS_URL = SDK_REQ_URL
 MIN_OS_TIMELINE = [
     (_dt.date(2026, 9, 9), 13),
@@ -53,15 +36,7 @@ def sdk_requirement(as_of: _dt.date):
     return cur
 
 
-# --- Required reason APIs ----------------------------------------------------
-# https://developer.apple.com/documentation/bundleresources/describing-use-of-required-reason-api
-#   "Starting May 1, 2024, apps that don't describe their use of required reason
-#    API in their privacy manifest file aren't accepted by App Store Connect."
-#   "For each executable or dynamic library in an app that uses a required reason
-#    API, the bundle that includes the executable or dynamic library needs to
-#    include a privacy manifest file that reports the API."
-# Category keys, API list and reason codes:
-# https://developer.apple.com/documentation/bundleresources/app-privacy-configuration/nsprivacyaccessedapitypes/nsprivacyaccessedapitype
+# Categories and reason codes: https://developer.apple.com/documentation/bundleresources/app-privacy-configuration/nsprivacyaccessedapitypes/nsprivacyaccessedapitype
 REQUIRED_REASON_URL = "https://developer.apple.com/documentation/bundleresources/describing-use-of-required-reason-api"
 API_TYPE_URL = ("https://developer.apple.com/documentation/bundleresources/app-privacy-configuration/"
                 "nsprivacyaccessedapitypes/nsprivacyaccessedapitype")
@@ -82,22 +57,7 @@ REASONS = {
     CAT_USER_DEFAULTS: {"CA92.1", "1C8F.1", "C56D.1", "AC6B.1"},
 }
 
-# Binary-level names of the APIs Apple lists. Imported symbols (Mach-O
-# undefined symbols / chained-fixup imports) are exact evidence: the binary
-# links against that API.
-#   Apple API (as listed)                 -> symbol in the binary
-#   FileAttributeKey.creationDate         -> _NSFileCreationDate
-#   FileAttributeKey.modificationDate     -> _NSFileModificationDate
-#   URLResourceKey.contentModificationDateKey -> _NSURLContentModificationDateKey
-#   URLResourceKey.creationDateKey        -> _NSURLCreationDateKey
-#   FileAttributeKey.systemFreeSize       -> _NSFileSystemFreeSize
-#   FileAttributeKey.systemSize           -> _NSFileSystemSize
-#   URLResourceKey.volume*CapacityKey     -> _NSURLVolume*CapacityKey
-#   UserDefaults                          -> _OBJC_CLASS_$_NSUserDefaults
-#   C functions                           -> leading underscore
-# getattrlist / fgetattrlist / getattrlistat are listed by Apple under BOTH
-# FileTimestamp and DiskSpace: a reference alone cannot tell which, so they are
-# handled as "either category".
+# getattrlist and its variants are listed under two categories.
 SYMBOLS = {
     "_NSFileCreationDate": (CAT_FILE_TIMESTAMP,),
     "_NSFileModificationDate": (CAT_FILE_TIMESTAMP,),
@@ -125,23 +85,13 @@ SYMBOLS = {
     "_OBJC_CLASS_$_NSUserDefaults": (CAT_USER_DEFAULTS,),
 }
 
-# Objective-C/Swift properties Apple lists that are reached through a message
-# send. A selector reference proves the binary sends that message, but not to
-# which class (the app may define its own method with the same name), so this
-# evidence alone never produces a "fail": at most "not determined".
+# Any class can have a method of that name, so never a "fail" alone.
 SELECTORS = {
     "systemUptime": (CAT_BOOT_TIME, "ProcessInfo.systemUptime"),
     "activeInputModes": (CAT_ACTIVE_KEYBOARDS, "UITextInputMode.activeInputModes"),
     "fileModificationDate": (CAT_FILE_TIMESTAMP, "UIDocument.fileModificationDate"),
 }
 
-# --- Third-party SDKs that must ship a privacy manifest and signature ----------
-# https://developer.apple.com/support/third-party-SDK-requirements/
-#   "You must include the privacy manifest for any SDK listed below when you
-#    submit new apps in App Store Connect that include those SDKs, or when you
-#    submit an app update that adds one of the listed SDKs as part of the
-#    update. Signatures are also required in these cases where the listed SDKs
-#    are used as binary dependencies."
 SDK_LIST_URL = "https://developer.apple.com/support/third-party-SDK-requirements/"
 LISTED_SDKS = (
     "Abseil", "AFNetworking", "Alamofire", "AppAuth", "BoringSSL", "openssl_grpc", "Capacitor",
@@ -163,28 +113,14 @@ LISTED_SDKS = (
     "url_launcher_ios", "video_player_avfoundation", "wakelock", "webview_flutter_wkwebview",
 )
 
-# --- App Transport Security --------------------------------------------------
-# https://developer.apple.com/documentation/bundleresources/information-property-list/nsapptransportsecurity/nsallowsarbitraryloads
-#   Setting it to YES disables ATS for all domains; App Review requires a
-#   justification. On iOS 10+ it is ignored when NSAllowsArbitraryLoadsForMedia,
-#   NSAllowsArbitraryLoadsInWebContent or NSAllowsLocalNetworking is present.
+# Ignored on iOS 10+ when a more specific key is present.
 ATS_URL = ("https://developer.apple.com/documentation/bundleresources/information-property-list/"
            "nsapptransportsecurity/nsallowsarbitraryloads")
 ATS_OVERRIDE_KEYS = ("NSAllowsArbitraryLoadsForMedia", "NSAllowsArbitraryLoadsInWebContent",
                      "NSAllowsLocalNetworking")
 
-# --- Purpose strings ---------------------------------------------------------
-# https://developer.apple.com/documentation/uikit/requesting-access-to-protected-resources
-# https://developer.apple.com/app-store/review/guidelines/#data-collection-and-storage (5.1.1)
 USAGE_URL = "https://developer.apple.com/documentation/uikit/requesting-access-to-protected-resources"
-# Entitlement -> Info.plist keys, at least one of which must be present.
-#   HealthKit: https://developer.apple.com/documentation/healthkit/setting-up-healthkit
-#   HomeKit:   https://developer.apple.com/documentation/bundleresources/information-property-list/nshomekitusagedescription
-#   NFC:       https://developer.apple.com/documentation/bundleresources/information-property-list/nfcreaderusagedescription
-# Deliberately NOT included: com.apple.developer.siri -> NSSiriUsageDescription.
-# The Siri entitlement is also used for intents/shortcuts that never request Siri
-# authorization; Audible 4.65.2, Brave 1.87 and VLC 3.7.1 are on the App Store
-# with the entitlement and no NSSiriUsageDescription (verified on their IPAs).
+# At least one must be present. Siri is left out: apps use it without the prompt.
 ENTITLEMENT_USAGE_KEYS = {
     "com.apple.developer.healthkit": (("NSHealthShareUsageDescription", "NSHealthUpdateUsageDescription"),
                                       "https://developer.apple.com/documentation/healthkit/setting-up-healthkit"),

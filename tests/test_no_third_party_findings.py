@@ -1,7 +1,4 @@
-"""Android findings never land in a third-party SDK namespace.
-
-    python tests/test_no_third_party_findings.py /path/to/some.apk [more.apk ...]
-"""
+"""Android findings never land in a third-party SDK namespace."""
 import os
 import sys
 import tempfile
@@ -15,7 +12,7 @@ from narvy.rule_engine import load_rules_from_dir, run_rules_on_file
 
 
 def check_apk(apk_path):
-    """(finding, engine) pairs that leaked into a third-party namespace."""
+    """(finding, engine) pairs inside a third-party namespace."""
     leaks = []
     with tempfile.TemporaryDirectory() as temp_dir:
         ok, err = decompile_apk(apk_path, temp_dir, max_mem="4g")
@@ -23,8 +20,6 @@ def check_apk(apk_path):
             print(f"  SKIP (decompile failed): {err}")
             return []
 
-        # Mirror main.py's sequence: filter the file list first, then run
-        # rules only on what survives.
         rules_path = os.path.join(os.path.dirname(__file__), '..', 'narvy', 'rules', 'android')
         rules = load_rules_from_dir(rules_path)
         all_files = [os.path.join(root, f) for root, _, files in os.walk(temp_dir) for f in files if f.endswith(('.java', '.kt', '.xml'))]

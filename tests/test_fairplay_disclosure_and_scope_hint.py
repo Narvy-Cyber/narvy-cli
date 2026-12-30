@@ -24,7 +24,6 @@ def _run_cmd_scan(monkeypatch, tmp_path, scan_mode, scan_result, output="console
     if scan_mode in ("android-source", "ios-source"):
         target.mkdir()
     else:
-        # cmd_scan rejects binaries that are not zip archives.
         with zipfile.ZipFile(target, "w") as z:
             z.writestr("stub", "stub")
 
@@ -89,12 +88,10 @@ def test_disclosure_does_not_claim_upload_decrypts():
     )
 
 
-def test_disclosure_still_sells_what_upload_actually_adds():
-    """The message still says what --upload adds."""
+def test_the_message_says_what_upload_adds():
     text = _disclosure_text().lower()
     assert "masvs" in text and "cleartext" in text, (
-        "the value of --upload (more analysis of the cleartext surface, MASVS "
-        "mapping, ML triage) should still be stated"
+        "what --upload adds should be stated"
     )
 
 
@@ -122,7 +119,7 @@ def test_encrypted_zero_finding_scan_does_not_print_confident_all_clear(monkeypa
         "an encrypted binary must never get the confident all-clear line"
     )
     assert "FairPlay-encrypted" in out
-    assert "dynamic analysis on the platform" in out
+    assert "dynamic analysis on narvy.io" in out
 
 
 def test_unencrypted_zero_finding_scan_keeps_the_confident_message(monkeypatch, tmp_path):
@@ -189,8 +186,6 @@ def test_sarif_encrypted_emits_visible_result_and_notification():
     assert (note["locations"][0]["physicalLocation"]["artifactLocation"]["uri"]
             == "Sample.ipa")
 
-    # ruleId must resolve against the driver's rule list, or GitHub renders
-    # the alert with no name/description.
     assert "IOS-FAIRPLAY-ENCRYPTED" in [r["id"] for r in run["tool"]["driver"]["rules"]]
 
     inv = run["invocations"][0]
@@ -212,8 +207,6 @@ def test_sarif_encrypted_without_artifact_uri_omits_locations():
 def test_sarif_validates_against_the_real_sarif_210_schema(encrypted):
     """SARIF output validates against the 2.1.0 schema."""
     jsonschema = pytest.importorskip("jsonschema")
-    # Vendored from OASIS so this is a hard guarantee in CI, not a
-    # network-dependent skip.
     schema_path = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                                "fixtures", "sarif-schema-2.1.0.json")
     schema = json.load(open(schema_path))

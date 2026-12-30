@@ -1,4 +1,4 @@
-"""iOS dependency CVEs from Podfile.lock, Package.resolved and embedded frameworks."""
+"""Vulnerable libraries of an iOS project or app."""
 
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ import zipfile
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Tuple
 
+from .fix_version import advice as fix_advice
 from .vulndb_client import (SCA_DEPENDENCY_CWE, SCA_DEPENDENCY_CWE_SECONDARY, VulnDBClient,
                          coverage_after, coverage_before, get_default_client)
 from ..ios.third_party_filter import (
@@ -22,7 +23,7 @@ from ..ios.third_party_filter import (
 logger = logging.getLogger(__name__)
 
 
-# Zero-network fallback. Every entry must be a real published CVE or GHSA id.
+# Used without network. Every entry is a published CVE or GHSA id.
 KNOWN_VULNERABLE_IOS_LIBS: Dict[str, List[Dict[str, Any]]] = {
     "AFNetworking": [
         {
@@ -66,8 +67,7 @@ KNOWN_VULNERABLE_IOS_LIBS: Dict[str, List[Dict[str, Any]]] = {
     ],
 }
 
-# Pod name to the vulnerability database "SwiftURL" package name (bare `github.com/<owner>/<repo>`) for
-# Podfile.lock projects with no source URL. A wrong entry queries the wrong repo.
+# Pod name to repository, for a Podfile.lock without a source URL.
 _POD_NAME_TO_GITHUB_REPO: Dict[str, str] = {
     "AFNetworking": "github.com/AFNetworking/AFNetworking",
     "Alamofire": "github.com/Alamofire/Alamofire",
@@ -93,7 +93,6 @@ _POD_NAME_TO_GITHUB_REPO: Dict[str, str] = {
 
 
 def _normalize_repo_url_to_swifturl_name(url: str) -> Optional[str]:
-    """An HTTPS or SSH repo URL as the vulnerability database's SwiftURL package-name format."""
     if not url:
         return None
     u = url.strip()
@@ -116,7 +115,6 @@ class _IOSDep:
 
 
 def extract_source_dependencies(source_dir: str) -> List[_IOSDep]:
-    """Podfile.lock + Package.resolved, for the `ios-source` scan mode."""
     deps: List[_IOSDep] = []
 
     pods = get_vendored_pods_with_versions(source_dir)
@@ -149,7 +147,6 @@ def _find_package_resolved_files(source_dir: str) -> List[str]:
 
 
 def _parse_package_resolved(path: str) -> List[_IOSDep]:
-    """Dependencies from a Package.resolved, in either SwiftPM lockfile schema."""
     deps = []
     try:
         with open(path, "r", encoding="utf-8", errors="ignore") as f:
@@ -174,7 +171,7 @@ def _parse_package_resolved(path: str) -> List[_IOSDep]:
 
 
 def extract_binary_dependencies(ipa_path: str) -> List[_IOSDep]:
-    """Embedded Frameworks/*/Info.plist, scoped to known third-party SDK names."""
+    """Only the frameworks of known SDKs."""
     deps: List[_IOSDep] = []
     try:
         with zipfile.ZipFile(ipa_path, "r") as ipa:
@@ -221,11 +218,9 @@ def _finding_from_cve(dep: _IOSDep, cve_dict: Dict[str, Any], source_label: str)
         f"{dep.name}@{dep.version} is affected by {cve_id} "
         f"(detected via {dep.source}, matched by {source_label}). {summary}"
     )
-    recommendation = (
-        f"Update {dep.name} to version {fixed_version} or later."
-        if fixed_version
-        else f"No fixed version is listed for {dep.name} yet. Check the framework's "
-             f"release notes / consider an alternative library."
+    recommendation = fix_advice(dep.name, dep.version, cve_dict) or (
+        f"No fixed version is listed for {dep.name} yet. Check the framework's "
+        f"release notes / consider an alternative library."
     )
 
     rule_id = f"SCA-{cve_id}"
@@ -237,8 +232,6 @@ def _finding_from_cve(dep: _IOSDep, cve_dict: Dict[str, Any], source_label: str)
         "details": {
             "description": description,
             "recommendation": recommendation,
-            # The finding's CWE is the dependency weakness, as on the platform;
-            # the advisory's own CWE stays in advisory_cwe.
             "cwe": SCA_DEPENDENCY_CWE,
             "cwe_secondary": SCA_DEPENDENCY_CWE_SECONDARY,
             "masvs": "MSTG-CODE-5",
@@ -257,8 +250,6 @@ def _finding_from_cve(dep: _IOSDep, cve_dict: Dict[str, Any], source_label: str)
     }
     if cve_dict.get("cwe") and cve_dict["cwe"] != SCA_DEPENDENCY_CWE:
         finding["sca"]["advisory_cwe"] = cve_dict["cwe"]
-    # Podfile.lock / Package.resolved give the resolved version; a version
-    # read from a framework binary has no version_source (as on the platform).
     if dep.source in ("podfile.lock", "package.resolved"):
         finding["version_source"] = "lockfile"
         finding["sca"]["version_source"] = "lockfile"
@@ -311,17 +302,14 @@ def _check_all_sources(
     vulndb_client: VulnDBClient,
     vulndb_has_vuln: Optional[Dict[tuple, bool]] = None,
 ) -> List[Tuple[Dict[str, Any], str]]:
-    """(cve_dict, source_label) pairs deduplicated by CVE id across all sources."""
+    """(advisory, source label), one per CVE."""
     if not dep.version or dep.version.lower() == "unknown":
         return []
 
     seen_cves: set = set()
     results: List[Tuple[Dict[str, Any], str]] = []
 
-    # SwiftURL is keyed by repo path (github.com/<owner>/<repo>). A few
-    # advisories are published under a bare package name instead (e.g.
-    # "CocoaMQTT"), so a dep with no repo mapping is still queried by name;
-    # a miss there proves nothing and the caller counts it unverified.
+    # Some advisories only use the bare package name.
     vulndb_name = dep.vulndb_package_name or dep.name
     flagged = True if vulndb_has_vuln is None else vulndb_has_vuln.get((vulndb_name, dep.version), True)
     for f in (vulndb_client.query_dict(vulndb_name, dep.version, ecosystem="SwiftURL") if flagged else []):
@@ -358,8 +346,7 @@ def _scan_deps(deps: List[_IOSDep], vulndb_client: Optional[VulnDBClient] = None
 
     unmapped = 0
 
-    # Id-only batch pre-filter; anything it could not answer stays True so the
-    # detail query runs and records the failure.
+    # What it could not answer stays True and is queried one by one.
     vulndb_has_vuln: Optional[Dict[tuple, bool]] = None
     batch_fn = getattr(client, "has_any_vuln_batch", None)
     if callable(batch_fn):
@@ -384,7 +371,7 @@ def _scan_deps(deps: List[_IOSDep], vulndb_client: Optional[VulnDBClient] = None
         "cves_found": len(findings),
         "advisories_found": len({f["rule_id"] for f in findings}),
         "vulnerable_dependencies": len(vulnerable_names),
-        # No repo URL known: only a bare-name lookup ran, so these are unverified.
+        # No repository known: only looked up by name.
         "dependencies_unmapped": unmapped,
     }
     stats.update(coverage_after(client, cov_before))
@@ -392,12 +379,10 @@ def _scan_deps(deps: List[_IOSDep], vulndb_client: Optional[VulnDBClient] = None
 
 
 def scan_source(source_dir: str, vulndb_client: Optional[VulnDBClient] = None) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], Dict[str, Any]]:
-    """Entry point for `ios-source` scan mode."""
     deps = extract_source_dependencies(source_dir)
     return _scan_deps(deps, vulndb_client)
 
 
 def scan_binary(ipa_path: str, vulndb_client: Optional[VulnDBClient] = None) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], Dict[str, Any]]:
-    """Entry point for `ios-binary` scan mode."""
     deps = extract_binary_dependencies(ipa_path)
     return _scan_deps(deps, vulndb_client)

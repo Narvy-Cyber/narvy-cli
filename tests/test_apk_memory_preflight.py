@@ -1,4 +1,4 @@
-"""decompiler heap sizing: DEX header reads, estimate, free memory per OS, retry. Corpus tests skip if absent."""
+"""Decompiler heap sizing: DEX header reads, estimate, free memory per OS, retry."""
 import os
 import struct
 import subprocess
@@ -26,10 +26,8 @@ from narvy.apk_memory_preflight import (  # noqa: E402
 )
 from narvy import decompiler, externals  # noqa: E402
 
-CORPUS = "/path/to/dropzone/android"
+CORPUS = "/path/to/apks"
 
-# name -> (methods, classes, outcome_at_4g). Outcome: True decompiled, False OOM,
-# None when the run was killed for an unrelated reason.
 SWEEP = {
     "com.example.app_ok_small.apk":   (131_175, 17_544, True),
     "com.example.app_ok_large.apk":   (478_046, 70_221, True),
@@ -92,7 +90,6 @@ def test_reader_is_cheap_on_the_largest_real_apk():
     assert elapsed < 2.0, f"header read took {elapsed:.2f}s, expected microseconds of IO"
 
 
-
 def test_preflight_cost_is_negligible_against_a_real_scan():
     """The preflight stays in the millisecond range."""
     import time
@@ -102,9 +99,6 @@ def test_preflight_cost_is_negligible_against_a_real_scan():
         check_memory_preflight(p, "4g", available_mb=64 * 1024)
     per_call = (time.monotonic() - t0) / 3
     assert per_call < 1.0, f"pre-flight costs {per_call:.2f}s per call on the largest real APK"
-
-
-# The same logic on crafted headers: runs everywhere, no corpus needed.
 
 
 def test_multidex_counts_are_summed():
@@ -126,7 +120,6 @@ def test_aab_dex_layout_is_counted_and_asset_dex_is_not():
         assert (s.methods, s.classes, s.dex_files) == (20_000, 3_000, 1)
 
 
-
 def test_darwin_available_prefers_the_kernel_memorystatus_level():
     from narvy.apk_memory_preflight import _darwin_available_mb, _vm_stat_available_mb
     vm = ("Mach Virtual Memory Statistics: (page size of 16384 bytes)\n"
@@ -138,12 +131,9 @@ def test_darwin_available_prefers_the_kernel_memorystatus_level():
           "Pages purgeable:                           3285.\n")
     pages_mb = (29399 + 344932 + 25149 + 3285) * 16384 // (1024 * 1024)
     assert _vm_stat_available_mb(vm) == pages_mb
-    # 16 GB Mac at 75% free: the kernel figure wins over the lower page count
     assert _darwin_available_mb(memsize=16 * 1024 ** 3, level=75, vm_stat_out=vm) == 12288
-    # no sysctl: page counts
     assert _darwin_available_mb(memsize=None, level=None, vm_stat_out=vm) is not None
     assert _vm_stat_available_mb("") is None
-
 
 
 def test_corrupt_header_counts_are_skipped_not_trusted():
@@ -185,24 +175,7 @@ def _plain(s):
     return re.sub(r"\x1b\[[0-9;?]*[a-zA-Z]", "", s).replace("\n", " ")
 
 
-
-# --- heap sizing: never a refusal ---------------------------------------
-#
-# Measured on decompiler 1.5.0 / OpenJDK 21 / 8 CPUs (peak RSS from wait4, 2026-09):
-#   app (classes, est.)        -Xmx   result             peak RSS
-#   InsecureBankv2 (6.5k, 512) 256m   OOM                   -
-#                              384m   ok                  626 MB
-#                              512m   ok                  713 MB
-#                              1g     ok                  985 MB
-#                              4g     ok                 1558 MB   (same output)
-#   K-9 Mail (20.7k, 1034)     1g     OOM                1307 MB
-#                              1536m  ok, 78 decompiler errors 1824 MB
-#                              2g     ok, 34 decompiler errors 2325 MB
-#   Telegram (37.7k, 1887)     2g     OOM                2427 MB
-#                              3g     ok                 3469 MB
-#                              4g     ok                 4431 MB
 MEASURED = {
-    # name: (methods, classes, dex_bytes, smallest heap that decompiled cleanly)
     "InsecureBankv2": (48_172, 6_529, 6_125_692, 384),
     "k9": (127_492, 20_684, 16 * 1024 * 1024, 2048),
     "telegram": (231_677, 37_742, 34 * 1024 * 1024, 3072),
@@ -213,19 +186,16 @@ def _stats(methods, classes, dex_bytes, dex_files=1):
     return DexStats(methods, classes, dex_files, dex_bytes, ok=True)
 
 
-def _friend_report_stats():
-    # The app from the Windows report: ~33,340 methods / ~6,282 classes, 1 DEX, 5 MB.
+def _small_app_stats():
     return _stats(33_340, 6_282, 5 * 1024 * 1024)
 
 
-def test_the_reported_windows_case_runs_instead_of_being_refused():
-    """1.1 GB free, a 6.3k-class app: 1.1.3-1.1.5 refused it; it needs ~0.4 GB of heap."""
-    plan = plan_heap("unused.apk", "4g", available_mb=1126, stats=_friend_report_stats())
+def test_a_windows_case_with_little_memory_runs_instead_of_being_refused():
+    plan = plan_heap("unused.apk", "4g", available_mb=1126, stats=_small_app_stats())
     assert plan.xmx_mb >= 384, plan          # the measured working heap of its size twin
     assert jvm_resident_mb(plan.xmx_mb) + OS_HEADROOM_MB <= 1126
     assert plan.fits and plan.warning == ""
-    # auto (the new default) picks the same heap
-    auto = plan_heap("unused.apk", None, available_mb=1126, stats=_friend_report_stats())
+    auto = plan_heap("unused.apk", None, available_mb=1126, stats=_small_app_stats())
     assert auto.xmx_mb == plan.xmx_mb
 
 
@@ -255,7 +225,7 @@ def test_plenty_of_memory_gives_a_margin_over_the_measured_need():
 
 def test_heap_is_not_inflated_to_max_mem_when_the_app_is_small():
     """-Xmx4g on a 6.5k-class app peaked at 1.56 GB RSS vs 0.99 GB at 1g for the same output."""
-    plan = plan_heap("unused.apk", "4g", available_mb=64 * 1024, stats=_friend_report_stats())
+    plan = plan_heap("unused.apk", "4g", available_mb=64 * 1024, stats=_small_app_stats())
     assert plan.xmx_mb == 1024
     assert "upper limit" in plan.note
 
@@ -307,8 +277,6 @@ def test_split_bundle_feature_modules_are_counted():
         assert both.estimated_mb >= 2 * alone.estimated_mb - 1
 
 
-# --- free memory per platform ------------------------------------------
-
 def test_windows_uses_avail_phys_bounded_by_available_commit():
     from narvy.apk_memory_preflight import _MemStatusEx, _windows_available_mb
     st = _MemStatusEx()
@@ -355,17 +323,14 @@ def test_cgroup_v2_limit_with_reclaimable_cache_and_ancestors(tmp_path):
     from narvy.apk_memory_preflight import _cgroup_available_mb
     root = str(tmp_path)
     mib = 1024 * 1024
-    # the scan's own scope: 2 GiB limit, 1.5 GiB used of which 512 MiB is cache
     _write(os.path.join(root, "a", "b", "memory.max"), str(2048 * mib))
     _write(os.path.join(root, "a", "b", "memory.current"), str(1536 * mib))
     _write(os.path.join(root, "a", "b", "memory.stat"), f"anon 1\ninactive_file {512 * mib}\n")
     _write(os.path.join(root, "a", "memory.max"), "max")
     assert _cgroup_available_mb(root, "0::/a/b\n") == 1024
-    # a tighter ancestor wins
     _write(os.path.join(root, "a", "memory.max"), str(1024 * mib))
     _write(os.path.join(root, "a", "memory.current"), str(900 * mib))
     assert _cgroup_available_mb(root, "0::/a/b\n") == 124
-    # no limit anywhere: None (use MemAvailable)
     assert _cgroup_available_mb(str(tmp_path / "empty"), "0::/\n") is None
 
 
@@ -389,8 +354,6 @@ def test_cgroup_v1_limit(tmp_path):
     assert _cgroup_available_mb(str(tmp_path), "4:memory:/docker/abc\n") is None
 
 
-# --- decompile: sizing, retry, honest failure ----------------------------
-
 class _Proc:
     def __init__(self, rc=0, out="", err=""):
         self.returncode, self.stdout, self.stderr = rc, out, err
@@ -412,20 +375,20 @@ def _run_decompile(monkeypatch, outcomes, max_mem=None, force=False, avail=1126,
             with open(os.path.join(outdir, "sources", "a", "A.java"), "w") as f:
                 f.write("class A {}")
         return _Proc(rc, out, "")
-    monkeypatch.setattr(decompiler.subprocess, "run", fake_run)
+    monkeypatch.setattr(decompiler, "run_tree", fake_run)
     monkeypatch.setattr(decompiler, "resolve_decomp_binary", lambda *a, **k: "/fake/decompiler")
     monkeypatch.setattr(decompiler, "resolve_java_home", lambda *a, **k: None)
     monkeypatch.setattr("narvy.apk_memory_preflight.available_ram_mb", lambda: avail)
     monkeypatch.setattr(decompiler, "available_ram_mb", lambda: avail)
     with tempfile.TemporaryDirectory() as d:
-        s = stats or _friend_report_stats()
+        s = stats or _small_app_stats()
         p = _fake_apk(os.path.join(d, "app.apk"), [("classes.dex", _fake_dex(s.methods, s.classes))])
         ok, detail = decompiler.decompile_apk(p, os.path.join(d, "out"), max_mem, force=force,
                                               notify=lambda lvl, t: notes.append((lvl, t)))
     return ok, detail, calls, notes
 
 
-def test_reported_case_decompiles_with_a_heap_that_fits(monkeypatch):
+def test_the_same_case_decompiles_with_a_heap_that_fits(monkeypatch):
     ok, detail, calls, notes = _run_decompile(monkeypatch, [(0, "INFO - done")], max_mem="4g")
     assert ok, detail
     assert len(calls) == 1
@@ -515,6 +478,9 @@ def test_decomp_method_errors_are_reported_not_hidden(monkeypatch):
     ok, _, _, _ = _run_decompile(monkeypatch, [(0, "ERROR - finished with errors, count: 78")])
     assert ok
     assert "could not fully decompile 78 method(s)" in decompiler.LAST_HEAP_NOTE
+    assert decompiler.LAST_PARTIAL_NOTE.startswith("Decompiler could not fully decompile 78 method(s)")
+    _run_decompile(monkeypatch, [(0, "INFO - done")])
+    assert decompiler.LAST_PARTIAL_NOTE is None
 
 
 def test_failure_message_escapes_nothing_it_should_not(monkeypatch):
@@ -564,7 +530,6 @@ def test_every_measured_oom_heap_would_have_been_warned_about():
     for name, oom_heap in MEASURED_OOM_HEAPS.items():
         methods, classes, dex_bytes, _ = MEASURED[name]
         assert needed_heap_mb(_stats(methods, classes, dex_bytes)) > oom_heap, name
-        # and a machine whose free memory only fits that heap gets the warning
         avail = jvm_resident_mb(oom_heap) + OS_HEADROOM_MB
         plan = plan_heap("unused.apk", None, available_mb=avail, stats=_stats(methods, classes, dex_bytes))
         assert plan.warning and not plan.fits, name
@@ -589,31 +554,21 @@ def test_sca_line_does_not_say_zero_cves_when_the_lookup_failed():
     assert "0 known advisory" not in bad and "0 known CVE" not in bad and "UNKNOWN" in bad and "5 unique embedded framework(s)" in bad
 
 
-def test_reported_113_windows_case_end_to_end_through_the_windows_memory_reading(monkeypatch):
-    """The reported case, on 1.1.3: Windows, 1.1 GB available, estimate 512 MB, default --max-mem 4g.
-
-    1.1.3 read the memory correctly (GlobalMemoryStatusEx.ullAvailPhys is Task
-    Manager's "Available", standby cache included, not "Free"), then refused:
-    room = 1126 - 1024 (fixed reserve) = 102 MB, / 1.3 overhead -> 0 MB of
-    heap < 1.5 x 512 required. Here the same reading must yield a run.
-    """
+def test_windows_case_end_to_end_through_the_windows_memory_reading(monkeypatch):
     from narvy import apk_memory_preflight as m
     st = m._MemStatusEx()
-    st.ullAvailPhys = 1126 * 1024 * 1024        # what 1.1.3 showed as "1.1 GB available"
+    st.ullAvailPhys = 1126 * 1024 * 1024      
     st.ullAvailPageFile = 5 * 1024 * 1024 * 1024
     monkeypatch.setattr(m.platform, "system", lambda: "Windows")
     real = m._windows_available_mb
-    # GlobalMemoryStatusEx itself only exists on Windows: feed the real parser the struct.
     monkeypatch.setattr(m, "_windows_available_mb", lambda: real(st))
     monkeypatch.delenv("NARVY_ASSUME_AVAILABLE_MB", raising=False)
     assert m._windows_available_mb() == 1126
-    stats = _friend_report_stats()
+    stats = _small_app_stats()
     assert estimate_heap_mb(stats) == 512           # "about 512 MB of heap" in the report
-    # the 1.1.3 arithmetic, kept here to show why it refused
     old_room = 1126 - 1024
     old_fit = (max(0, int(old_room / 1.30)) // 256) * 256
     assert old_fit < max(512, 512 * 1.5)
-    # the new design, default --max-mem as 1.1.3 had it ("4g") and as it is now ("auto")
     for max_mem in ("4g", "auto"):
         plan = plan_heap("unused.apk", max_mem, stats=stats)   # measures through available_ram_mb()
         assert plan.available_mb == 1126

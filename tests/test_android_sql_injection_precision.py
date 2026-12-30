@@ -7,7 +7,6 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 
 from narvy import code_engine
 
-# rawQuery() and execSQL() are covered by two sibling rules; count both.
 RULE_IDS = {"android-sql-injection-rawquery", "android-sql-injection-execsql"}
 
 FIXTURE = """package com.example;

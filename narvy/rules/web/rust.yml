@@ -1,10 +1,7 @@
 # Rust web-source security rules, authored by Narvy.
-# Covers OS command injection, raw SQL string construction with sqlx,
-# weak/broken hashing, and untrusted binary deserialization.
 
 rules:
 
-# OS command injection - shell -c with a non-literal argument
 - id: narvy.rust.command-injection.command-injection-arg.command-injection-arg
   message: >
     A shell is launched with `-c` and a non-literal command string
@@ -43,7 +40,6 @@ rules:
         patterns:
           - pattern-not: '"..."'
 
-# OS command injection - program name is not a string literal
 - id: narvy.rust.command-injection.command-injection-non-literal.command-injection-non-literal
   message: >
     The program passed to Command::new is not a string literal. If the value
@@ -74,7 +70,6 @@ rules:
     - pattern-not: Command::new(&"...")
     - pattern-not: std::process::Command::new(&"...")
 
-# Broken password hashing - MD5
 - id: narvy.rust.md5-used-as-password-hash.md5-used-as-password-hash.md5-used-as-password-hash
   message: >
     The md5 crate is used to hash data. MD5 is a fast, collision-broken hash
@@ -104,7 +99,6 @@ rules:
     - pattern: Md5::digest(...)
     - pattern: md5::Md5::digest(...)
 
-# Weak hash - SHA-1
 - id: narvy.rust.sha1-weak-hash.sha1-weak-hash.sha1-weak-hash
   message: >
     SHA-1 is used to compute a hash. SHA-1 is broken against collision attacks
@@ -130,7 +124,6 @@ rules:
     - pattern: Sha1::digest(...)
     - pattern: sha1::Sha1::digest(...)
 
-# SQL injection - sqlx query built with format!()
 - id: narvy.rust.sql-injection.sql-injection-format.sql-injection-format
   message: >
     A sqlx query string is built with format!(). Any value interpolated by
@@ -169,11 +162,9 @@ rules:
             let $S = format!(...);
             ...
             sqlx::query_as::<_, $T>(&$S)
-    # DDL (CREATE/ALTER/DROP ...) interpolates identifiers, which cannot be bound
-    # parameters; that is not a DML value flow, so it is not reported here.
+    # DDL identifiers cannot be bound as parameters.
     - pattern-not-regex: (?i)format!\s*\(\s*&?[br]?["']\s*(create\s+(table|index|unique\s+index|schema|view|materialized|sequence|trigger|extension|type|function|role|database|or\s+replace)|alter\s+(table|index|schema|type|sequence|database|role|view)|drop\s+(table|index|schema|view|sequence|trigger|type|function|materialized|database)|truncate\s+(table|only)?|truncate\b|reindex\b|refresh\s+materialized|comment\s+on|cluster\b|grant\s+|revoke\s+|create\s+or\s+replace)
 
-# SQL injection - sqlx query built by mutating a String
 - id: narvy.rust.sql-injection.sql-injection-string-push.sql-injection-string-push
   message: >
     A mutable String is assembled with runtime data (write!/push_str) and then
@@ -232,7 +223,6 @@ rules:
         ...
         sqlx::query(&$S)
 
-# Untrusted deserialization - bincode
 - id: narvy.rust.bincode-deserialize.bincode-deserialize.bincode-deserialize
   message: >
     Data is decoded with bincode::deserialize. Bincode performs no validation

@@ -1,5 +1,4 @@
-"""1.1.4: scan-root spelling (8.3 names, symlinks, VCS ancestors), name-only
-secret severity, executed-vs-matched rule counts, grouped summary table."""
+"""Scan-root spelling, name-only secret severity, rule counts, grouped summary table."""
 import ctypes
 import json
 import os
@@ -42,8 +41,6 @@ def _reset():
     code_engine._record_run('not_run')
 
 
-# --- 1. one spelling of the scan root ------------------------------------
-
 class _FakeGetLongPathNameW:
     """GetLongPathNameW with the Win32 size protocol, over a short->long map."""
 
@@ -67,7 +64,6 @@ def test_long_path_name_expands_8dot3_components(monkeypatch):
     monkeypatch.setattr(ctypes, "windll", fake, raising=False)
     short = r"C:\Users\RUNNER~1\AppData\Local\Temp\tmpab12"
     assert pathnorm._long_path_name(short) == r"C:\Users\runneradmin\AppData\Local\Temp\tmpab12"
-    # No '~': nothing to expand, no Win32 call.
     assert pathnorm._long_path_name(r"C:\x\y") == r"C:\x\y"
 
 
@@ -94,13 +90,6 @@ def test_canonical_path_resolves_an_alias_to_the_long_name():
 
 @pytest.mark.skipif(not HAS_ENGINE or os.name == "nt", reason="needs engine and POSIX symlinks")
 def test_real_engine_through_an_aliased_root_below_a_vcs_folder():
-    """1.1.3 reported 'matched none of the N app source files' here.
-
-    Two ways the --include globs missed every file: the scan root is spelled
-    through an alias (8.3 short name on Windows; a symlink here), and an
-    ancestor folder holds .git, so the engine's project root sits above the scan
-    root and 'sources/...' no longer matches from there.
-    """
     with tempfile.TemporaryDirectory() as base:
         os.makedirs(os.path.join(base, ".git"))
         real_parent = os.path.join(base, "runneradmin")
@@ -159,19 +148,14 @@ def test_unmatched_includes_fall_back_to_the_app_package_dirs():
     assert [f["file_path"].replace("\\", "/") for f in out] == ["sources/com/example/app/Web.java"]
 
 
-# --- 2. name-only secrets are not CRITICAL -------------------------------
-
 @pytest.mark.parametrize("value,verdict", [
-    # provider formats keep their severity
     ("AKIA" + "IOSFODNN7EXAMPLQ", svg.KEEP),
     ("AIza" + "SyD-abcdefghijklmnopqrstuvwxyz01234", svg.KEEP),
     ("sk_live_" + "4eC39HqLyjWDarjtT1zdp7dc", svg.KEEP),
-    # key material of a real length
     ("This is the super secret key 123", svg.KEEP),        # 32 raw bytes, AES-256
     ("0123456789abcdef", svg.KEEP),                        # 16 raw bytes, AES-128
     ("9f86d081884c7d659a2feaa0c55ad015", svg.KEEP),        # 128-bit hex
     ("OviCwsFNWeoCSDKl3ZoD8j4BPnc1kCsfV+lOABCw", svg.KEEP),  # AWS secret shape
-    # plainly not secrets
     ("password", svg.DROP), ("Password", svg.DROP), ("ProtectPassword", svg.DROP),
     ("access_token", svg.DROP), ("pref_key_token", svg.DROP),
     ("MAIN_CREDENTIAL", svg.DROP), ("ACTION_DATABASE_ASSIGN_PASSWORD_TASK", svg.DROP),
@@ -179,7 +163,6 @@ def test_unmatched_includes_fall_back_to_the_app_package_dirs():
     ("/data/local/tmp", svg.DROP), ("%s:%s", svg.DROP), ("", svg.DROP), ("changeme", svg.DROP),
     ("((?=.*\\d)(?=.*[a-z])(?=.*[A-Z]).{6,20})", svg.DROP),
     ("CREATE TABLE Key (Password TEXT PRIMARY KEY,pin TEXT )", svg.DROP),
-    # name-only: capped
     ("Dinesh@123$", svg.CAP), ("feeder_secret_1234", svg.CAP), ("generator", svg.CAP),
     ("550e8400-e29b-41d4-a716-446655440000", svg.CAP),
 ])
@@ -211,7 +194,6 @@ def test_secret_key_variable_rule_regraded_by_value():
     assert s010[3]["value_evidence"] == "name_only" and s010[3]["confidence"] == "LOW"
     assert s010[4]["severity"] == "CRITICAL"              # AES-256 raw key: kept
     assert s010[5]["severity"] == "CRITICAL"              # AWS secret shape: kept
-    # Provider-format rules themselves are untouched.
     assert any(f["rule_id"] == "AND-S-005" and f["severity"] == "HIGH" for f in found)
 
 
@@ -252,7 +234,7 @@ def test_engine_credential_rule_regraded_by_value():
     cred = {f["line"]: f for f in out if f["rule_id"] == "android-hardcoded-credential-java"}
     assert 3 not in cred and 4 not in cred
     assert cred[5]["severity"] == "MEDIUM"
-    assert cred[6]["severity"] == "HIGH"  # rule severity ERROR -> HIGH (narvy.io mapping), kept by value
+    assert cred[6]["severity"] == "HIGH"  # kept by value
 
 
 def test_ios_binary_credential_string_regraded():
@@ -264,8 +246,6 @@ def test_ios_binary_credential_string_regraded():
     ba._check_sensitive_strings(["api_key=AKIA" "IOSFODNN7EXAMPLQ"], "App", findings)
     assert findings and findings[0]["severity"] == "HIGH"
 
-
-# --- 3. rules executed vs rules matched ----------------------------------
 
 def test_rules_sentence_separates_executed_from_matched():
     findings = [{"rule_id": "AND-CONF-001"}, {"rule_id": "AND-CONF-001"},
@@ -283,8 +263,6 @@ def test_structural_rules_not_counted_when_the_pass_did_not_run():
     text = narvy_main._rules_sentence("the decompiled app", [], {"rules_run": {"pattern": 28, "taint": 2}})
     assert "with 30 local rules" in text and "structural" not in text
 
-
-# --- 4. grouped summary table --------------------------------------------
 
 def test_group_findings_by_rule_and_file():
     fs = ([{"severity": "HIGH", "rule_id": "R1", "name": "n1", "file_path": "a", "line": i}

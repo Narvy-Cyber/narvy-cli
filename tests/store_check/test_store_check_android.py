@@ -1,5 +1,4 @@
-"""Positive and negative synthetic cases for every Google Play check, on APK,
-AAB and split-APK containers."""
+"""Positive and negative synthetic cases for every Google Play check, on APK, AAB and split-APK containers."""
 import datetime as dt
 
 import pytest
@@ -20,7 +19,6 @@ def comp(tag, name, exported=None, filt=True, **extra):
     return E(tag, attrs, children)
 
 
-# --------------------------------------------------------------- target SDK
 @pytest.mark.parametrize("target,status", [(36, PASS), (37, PASS), (35, FAIL), (28, FAIL)])
 def test_target_sdk_phone(run, target, status):
     res, _ = run(B.apk(B.manifest(target=target)))
@@ -68,7 +66,6 @@ def test_target_sdk_on_aab(run):
     assert res["PLAY-TARGET-SDK"].status == PASS
 
 
-# --------------------------------------------------------------- 16 KB ELF
 def test_16kb_aligned_passes(run):
     res, _ = run(B.apk(B.manifest(), files={ARM64: B.elf64([0x4000, 0x4000]), "lib/x86_64/libfoo.so": B.elf64([0x10000])}))
     assert res["PLAY-16KB-ELF"].status == PASS
@@ -114,7 +111,6 @@ def test_16kb_on_aab_and_split_set(run):
     assert res["PLAY-16KB-ELF"].evidence[0].path.startswith("split_config.arm64_v8a.apk!")
 
 
-# --------------------------------------------------------------- 16 KB zip alignment
 def test_zipalign_misaligned_uncompressed(run):
     data = B.apk(B.manifest(app_attrs={"android:extractNativeLibs": False}), files={ARM64: B.elf64([0x4000])},
                  stored=[ARM64], align_stored=16384, misalign=True)
@@ -140,7 +136,6 @@ def test_zipalign_not_applicable_for_aab(run):
     assert res["PLAY-16KB-ZIPALIGN"].status == NA
 
 
-# --------------------------------------------------------------- exported
 def test_exported_missing_fails(run):
     man = B.manifest(target=31, app_children=[comp("activity", ".A", exported=True), comp("receiver", ".R")])
     res, _ = run(B.apk(man))
@@ -174,14 +169,12 @@ def test_exported_on_aab(run):
 
 
 def test_exported_name_without_resource_id_is_ignored(run):
-    """Android reads framework attributes by resource id; a bare 'exported' attribute is not android:exported."""
     a = E("activity", {"android:name": ".A", "exported": "true"},
           [E("intent-filter", {}, [E("action", {"android:name": "x"})])])
     res, _ = run(B.apk(B.manifest(target=31, app_children=[a])))
     assert res["PLAY-EXPORTED"].status == FAIL
 
 
-# --------------------------------------------------------------- foreground services
 FGS = "android.permission.FOREGROUND_SERVICE"
 
 
@@ -236,7 +229,6 @@ def test_fgs_on_aab(run):
     assert res["PLAY-FGS-PERMISSION"].status == FAIL
 
 
-# --------------------------------------------------------------- permission declarations
 @pytest.mark.parametrize("perm,group", [
     ("android.permission.QUERY_ALL_PACKAGES", "Package visibility"),
     ("android.permission.MANAGE_EXTERNAL_STORAGE", "All files access"),
@@ -274,7 +266,6 @@ def test_permission_declaration_clean(run):
     assert res["PLAY-PERMISSION-DECLARATION"].status == PASS
 
 
-# --------------------------------------------------------------- debuggable
 def test_debuggable_true_blocks(run):
     res, _ = run(B.apk(B.manifest(app_attrs={"android:debuggable": True})))
     assert res["PLAY-DEBUGGABLE"].status == FAIL and res["PLAY-DEBUGGABLE"].severity == "blocker"
@@ -299,7 +290,6 @@ def test_debuggable_on_aab(run):
     assert res["PLAY-DEBUGGABLE"].status == FAIL
 
 
-# --------------------------------------------------------------- cleartext
 def test_cleartext_explicit_true(run):
     res, _ = run(B.apk(B.manifest(app_attrs={"android:usesCleartextTraffic": True})))
     assert res["PLAY-CLEARTEXT"].status == FAIL and res["PLAY-CLEARTEXT"].severity == "warning"
@@ -359,7 +349,6 @@ def test_cleartext_null_nsc_falls_back_to_manifest(run):
     assert res["PLAY-CLEARTEXT"].status == PASS
 
 
-# --------------------------------------------------------------- robustness
 @pytest.mark.parametrize("payload", [b"", b"not a zip", b"PK\x03\x04garbage"])
 def test_garbage_input_is_an_input_error(tmp_path, payload):
     from narvy.store_check.analyze import InputError, analyze

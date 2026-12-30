@@ -82,7 +82,6 @@ class DegradedCoverageTests(unittest.TestCase):
         note = code_engine.degraded_coverage_note()
         self.assertIsNotNone(note, "a timeout MUST produce a user warning")
         self.assertIn("NARVY_ENGINE_TIMEOUT", note)
-        # --upload sends findings only: it must not be offered as the way to finish the pass
         self.assertNotIn("`narvy scan --upload`", note)
         self.assertIn("--upload-binary", note)
 

@@ -1,5 +1,4 @@
-"""1.3.3: monorepo workspaces in the dependency check, Info in the upload,
-the --fail-on rule of the platform, the 'reactivated' upload line."""
+"""Monorepo workspaces, Info in the upload, --fail-on and the upload line."""
 import io
 import json
 
@@ -60,8 +59,6 @@ def _coords(deps):
     return sorted((d.name, d.version) for d in deps)
 
 
-# ------------------------------------------------------------- workspaces
-
 def test_packages_dir_is_walked():
     assert "packages" not in web_deps._MANIFEST_SKIP_DIR_NAMES
     for kept in ("node_modules", "vendor", ".git", "build", "dist", "target"):
@@ -69,7 +66,6 @@ def test_packages_dir_is_walked():
 
 
 def test_workspace_without_lockfile_reads_every_member(tmp_path):
-    """BUG D: packages/ was skipped, the members' dependencies were lost."""
     _npm_workspace(tmp_path, with_lock=False)
     deps = web_deps._dedupe(web_deps.collect_dependencies(str(tmp_path)))
     assert _coords(deps) == [("axios", "0.21.1"), ("express", "4.17.1"), ("lodash", "4.17.20"),
@@ -85,7 +81,6 @@ def test_root_lockfile_and_member_manifests_count_each_package_once(tmp_path):
     assert _coords(deps) == [("axios", "0.21.1"), ("express", "4.17.1"), ("lodash", "4.17.20"),
                              ("minimist", "1.2.5"), ("typescript", "5.4.5")]
     assert {d.source for d in deps} == {"package-lock.json"}
-    # The members' own package.json version is not a second copy.
     assert len(deps) == len({(d.name, d.version) for d in deps})
 
 
@@ -109,8 +104,6 @@ def test_single_manifest_finding_has_no_manifests_list(tmp_path):
 
 
 def test_workspace_globs_reach_a_member_the_walk_skips(tmp_path):
-    """A declared member under a folder name the walk prunes (build/) is still read;
-    a negated glob is left out."""
     _pkg(tmp_path / "package.json", name="mono",
          workspaces={"packages": ["build/tools/*", "libs/*", "!libs/legacy"]})
     _pkg(tmp_path / "build" / "tools" / "gen" / "package.json", {"minimist": "1.2.5"})
@@ -122,7 +115,6 @@ def test_workspace_globs_reach_a_member_the_walk_skips(tmp_path):
     deps = web_deps._dedupe(web_deps.collect_dependencies(str(tmp_path)))
     names = {d.name for d in deps}
     assert {"minimist", "axios"} <= names
-    # libs/legacy is not declared, but it is a manifest the walk meets anyway.
     assert "request" in names
 
 
@@ -188,7 +180,6 @@ def test_cargo_workspace_members_and_root_lock(tmp_path):
     rel = [p[len(str(tmp_path)) + 1:] for p in web_deps._cargo_workspace_members(str(tmp_path))]
     assert rel == ["crates/a"]
     deps = web_deps._dedupe(web_deps.collect_dependencies(str(tmp_path)))
-    # The root Cargo.lock resolves serde: the member's range floor is not a second version.
     assert [(d.name, d.version, d.source) for d in deps] == [("serde", "1.0.150", "Cargo.lock")]
 
 
@@ -199,8 +190,6 @@ def test_go_work_use_dirs(tmp_path):
     rel = sorted(p[len(str(tmp_path)) + 1:] for p in web_deps._go_work_members(str(tmp_path)))
     assert rel == ["lib", "svc"]
 
-
-# ------------------------------------------------------------- Info in the upload
 
 def _console(monkeypatch):
     buf = io.StringIO()
@@ -226,8 +215,6 @@ def test_info_findings_are_in_the_upload_payload(monkeypatch, tmp_path):
     cli_main._submit_results_by_surface(findings, "web-source", str(tmp_path), {})
     assert [f["rule_id"] for f in sent["findings"]] == ["R1", "R2", "R3"]
 
-
-# ------------------------------------------------------------- --fail-on
 
 def _gate(findings, fail_on):
     try:
@@ -263,8 +250,6 @@ def test_dismissed_low_does_not_fail_low(monkeypatch):
     kept = cli_main._gate_findings([low], [low], "low")
     assert _gate(kept, "low") == 0
 
-
-# ------------------------------------------------------------- reactivated
 
 @pytest.mark.parametrize("matched_on,expected", [
     ("git_remote", "App ID 7 (reactivated, matched by repository)."),

@@ -1,4 +1,4 @@
-"""iOS IPA binary SAST: symbols, strings and Mach-O metadata of the app and its own frameworks."""
+"""Checks on an iOS package (IPA)."""
 from __future__ import annotations
 
 import os
@@ -31,8 +31,10 @@ def objc_reader_available() -> bool:
     return OBJC_READER_AVAILABLE
 
 
+_OBJC_GAP = "part of the Objective-C classes and methods"
+
+
 def _objc_reader_missing_note(platform: Optional[str] = None) -> str:
-    """The note when the Obj-C reader is absent (no Windows build)."""
     import sys as _sys
     plat = platform or _sys.platform
     if plat.startswith("win"):
@@ -44,8 +46,7 @@ def _objc_reader_missing_note(platform: Optional[str] = None) -> str:
             f"{how}. This scan read the binary's symbol table instead.")
 
 
-# The Obj-C reader's parse() is a native extension that can SIGSEGV on some binaries,
-# with no catchable Python exception, so it always runs out of process.
+# Run in another process: the reader can crash on some binaries.
 _OBJC_READER_PROBE_SCRIPT = (
     externals.OBJC_READER_SCRIPT +
     "print(json.dumps({'classes': len(md.classes), "
@@ -55,7 +56,7 @@ _OBJC_READER_PROBE_SCRIPT = (
 
 def _objc_reader_class_count(binary_path: str, timeout: int = 60
                           ) -> Tuple[bool, int, int, Optional[str]]:
-    """Returns (ok, n_classes, n_methods, error)."""
+    """(ok, n_classes, n_methods, error)."""
     import sys as _sys
     try:
         proc = subprocess.run(
@@ -100,7 +101,7 @@ def _register(rule_id: str, name: str, severity: str, cwe: str, masvs: str,
 def _finding(rule_id: str, file_path: str, description: Optional[str] = None,
              name: Optional[str] = None, severity: Optional[str] = None,
              location_symbol: Optional[str] = None) -> Dict[str, Any]:
-    """`line` is a placeholder: a release binary carries no line-number table."""
+    """A release binary has no line numbers: `line` is a placeholder."""
     r = _RULES[rule_id]
     details = dict(r["details"])
     if description:
@@ -157,7 +158,7 @@ _register("IOS-BIN-SEC-003", "Missing ARC (Automatic Reference Counting)", "MEDI
            "(objc_retain/objc_release symbols absent despite custom Objective-C classes).",
            "Enable ARC (CLANG_ENABLE_OBJC_ARC = YES) for automatic memory management and "
            "use-after-free prevention.")
-_register("IOS-BIN-SEC-004", "Binary Missing Code Signature", "HIGH", "CWE-345",
+_register("IOS-BIN-SEC-004", "Binary Missing Code Signature", "MEDIUM", "CWE-345",
            "MSTG-CODE-9",
            "No LC_CODE_SIGNATURE load command found - this binary is not code-signed.",
            "Ensure the IPA is built and exported for distribution (ad-hoc/App Store) with "
@@ -273,12 +274,10 @@ _register("IOS-BIN-URL-006", "Querying Sensitive App URL Schemes", "MEDIUM", "CW
 
 _STRINGS_BIN = shutil.which("strings")
 
-# Pure-Python fallback for `strings -a`: runs of >=4 printable ASCII bytes.
 _PRINTABLE_RUN_RE = re.compile(rb"[\x20-\x7e]{4,}")
 
 
 def _get_strings(binary_path: str) -> List[str]:
-    """ASCII strings in the file. Never raises: returns [] on any failure."""
     if _STRINGS_BIN:
         try:
             out = subprocess.check_output(
@@ -297,7 +296,7 @@ def _get_strings(binary_path: str) -> List[str]:
 
 
 class ParsedMachO:
-    """Holds a Mach-O slice together with its FatBinary; a slice outliving its parent segfaults."""
+    """Keeps the parent alive: a slice that outlives it crashes."""
 
     __slots__ = ("_fat", "binary")
 
@@ -307,7 +306,7 @@ class ParsedMachO:
 
 
 def _pick_best_slice(binary_path: str) -> Optional[ParsedMachO]:
-    """Return the best single-arch slice of a Mach-O, arm64 first, or None."""
+    """arm64 first, or None."""
     if not BINPARSE_AVAILABLE:
         return None
     try:
@@ -340,15 +339,14 @@ def _symbol_names(parsed: Optional["ParsedMachO"]) -> List[str]:
         return []
 
 
-# Mach-O nlist n_type bit fields (<mach-o/nlist.h>), read off `Symbol.raw_type`:
-# the binary parser's `Symbol.type` enum masks N_TYPE without first stripping the N_STAB bits.
+# Mach-O nlist n_type bits (<mach-o/nlist.h>).
 _N_STAB = 0xe0
 _N_TYPE = 0x0e
 _N_UNDF = 0x00
 
 
 def _symbol_is_defined(sym) -> bool:
-    """True if this Mach-O defines `sym`, rather than importing or debug-listing it."""
+    """Defined here, not imported."""
     raw = getattr(sym, "raw_type", None)
     if raw is not None:
         try:
@@ -375,8 +373,7 @@ def _defined_symbol_names(parsed: Optional["ParsedMachO"]) -> List[str]:
         return []
 
 
-# A Swift class exposed to the ObjC runtime gets an _OBJC_CLASS_$__TtC... symbol
-# emitted by the Swift compiler, which is not hand-written Objective-C.
+# Emitted by the Swift compiler, not Objective-C code.
 _SWIFT_OBJC_THUNK_MARKER = "_TtC"
 
 
@@ -422,7 +419,6 @@ _INSECURE_RANDOM_SYMBOLS = ("_srand", "_random", "_rand")
 
 def _check_crypto(corpus_blob: str, symbol_names: List[str], file_path: str,
                    findings: List[Dict[str, Any]]) -> None:
-    # Match against the joined symbol text, not exact token membership.
     seen_algo = set()
     for token, (algo_name, sev) in _WEAK_CRYPTO_ALGOS.items():
         if token in corpus_blob and algo_name not in seen_algo:
@@ -468,8 +464,7 @@ def _check_macho_security(parsed: "ParsedMachO", symbol_names: List[str], file_p
                            is_main_binary: bool, findings: List[Dict[str, Any]]) -> None:
     binary = parsed.binary
     defined_names = _defined_symbol_names(parsed)
-    # PIE is only meaningful for the main executable: dylibs are always
-    # position-independent by construction.
+    # Dylibs are always position-independent.
     if is_main_binary:
         try:
             pie = bool(binary.is_pie)
@@ -483,14 +478,10 @@ def _check_macho_security(parsed: "ParsedMachO", symbol_names: List[str], file_p
     has_objc = _has_custom_objc_classes(defined_names)
     is_swift_only = is_swift and not has_objc
 
-    # A fully stripped binary exposes no symbols at all, which is the absence of
-    # any signal, not evidence that a canary or ARC is missing.
+    # A stripped binary has no symbols: that proves nothing is missing.
     has_any_symbols = bool(symbol_names)
-    # Stack canary and ARC only apply to native C/Obj-C code; Swift is memory-safe.
     if has_any_symbols and not is_swift_only:
         if not _has_canary_symbols(symbol_names):
-            # clang emits a canary only for functions owning a stack buffer, so a
-            # small framework can legitimately have none.
             findings.append(_finding(
                 "IOS-BIN-SEC-002", file_path,
                 severity=None if is_main_binary else "INFO",
@@ -531,12 +522,11 @@ _CRED_VALUE_RE = re.compile(
     r"(?i)(?:api[_-]?key|secret[_-]?key|password|pwd|passwd)"
     r"\s*[=:\"']\s*([A-Za-z0-9+/=._\-]{8,})"
 )
-# Display only: which keyword matched. Detection stays with _CRED_VALUE_RE.
 _CRED_KEYWORD_RE = re.compile(r"(?i)(api[_-]?key|secret[_-]?key|password|pwd|passwd)")
 
 
 def _looks_like_real_secret_assignment(line: str) -> Optional[str]:
-    """Return the assigned value, or None: a bare keyword is not a secret."""
+    """The value, or None: a keyword alone is not a secret."""
     low = line.lower().strip()
     if any(m in low for m in _CRED_FP_MARKERS):
         return None
@@ -546,8 +536,7 @@ def _looks_like_real_secret_assignment(line: str) -> Optional[str]:
     val = m.group(1)
     if val.lower() in _CRED_FP_VALUES:
         return None
-    # Reject Obj-C selector fragments ("keyword:value:moreKeyword:"), where the
-    # captured value is immediately followed by another colon.
+    # An Obj-C selector ("keyword:value:more:").
     if m.end() < len(line) and line[m.end()] == ":":
         return None
     if any(c.isdigit() for c in val) or len(val) >= 16:
@@ -555,8 +544,7 @@ def _looks_like_real_secret_assignment(line: str) -> Optional[str]:
     return None
 
 
-# `%` is also SQL's LIKE wildcard, so only a real conversion specifier outside a
-# single-quoted literal counts as interpolation.
+# `%` is also SQL's LIKE wildcard.
 _SQL_FORMAT_SPEC = (
     r"%(?:\d+\$)?[-+ #0]*\d*(?:\.\d+)?(?:hh|h|ll|l|z|j|t|L|q)?[@dioufFeEgGxXsScCp]"
 )
@@ -576,8 +564,6 @@ def _blank_sql_like_wildcard_literals(line: str) -> str:
         body = m.group(0)
         if "%" not in body:
             return body
-        # Whatever stays percent-shaped after stripping real specifiers is a
-        # LIKE wildcard, making the whole literal a pattern rather than a slot.
         residue = _SQL_FORMAT_SPEC_RE.sub("", body)
         return "''" if "%" in residue else body
     return _SQL_SINGLE_QUOTED_LITERAL_RE.sub(_repl, line)
@@ -638,8 +624,6 @@ def _check_sensitive_strings(strings_list: List[str], file_path: str,
             break
 
 
-# The bare name also shows up in unrelated allowlists. These linkage markers
-# identify UIWebView usage via the binary's linkage/metadata sections.
 _UIWEBVIEW_LINKAGE_MARKERS = (
     "_OBJC_CLASS_$_UIWebView", "_OBJC_METACLASS_$_UIWebView",
     '@"UIWebView"', "So9UIWebView", "UIWebViewDelegate",
@@ -651,8 +635,7 @@ _DANGEROUS_API_STRING_CHECKS = (
     ("SSLCreateContext", "IOS-BIN-API-005"),
 )
 
-# The lookahead stops the bare constant matching inside the materially different
-# kSecAttrAccessibleAlwaysThisDeviceOnly.
+# Not kSecAttrAccessibleAlwaysThisDeviceOnly.
 _KEYCHAIN_ALWAYS_BARE_RE = re.compile(r"kSecAttrAccessibleAlways(?!ThisDeviceOnly)")
 _KEYCHAIN_ALWAYS_DEVICE_ONLY_RE = re.compile(r"kSecAttrAccessibleAlwaysThisDeviceOnly")
 
@@ -698,7 +681,6 @@ _RASP_SIGNATURES = {
     "Appdome": ("appdome", "Appdome", "APPDOME_"),
     "Talsec freeRASP": ("talsec", "Talsec", "freeRASP", "FreeRasp", "TalsecSecurity"),
 }
-# Anti-tamper / anti-debug / jailbreak-detection indicator strings.
 _ANTI_TAMPER_PATTERNS = (
     "ptrace", "PT_DENY_ATTACH", "P_TRACED", "isDebugged", "debugger_attached",
     "frida", "substrate", "cycript", "objection", "SSLKillSwitch", "trustkit",
@@ -706,12 +688,10 @@ _ANTI_TAMPER_PATTERNS = (
     "/var/jb", "DYLD_INSERT",
 )
 
-# Unambiguous on their own, so one hit is enough where the generic list needs two.
 _STRONG_ANTI_TAMPER_PATTERNS = (
     "jailbroken", "jailbreak", "Cydia", "MobileSubstrate", "libhooker", "/var/jb",
 )
 
-# Matching is case-insensitive: the real symbols are CamelCase identifiers.
 
 def _check_rasp(strings_list: List[str], symbol_names: List[str], file_path: str,
                  findings: List[Dict[str, Any]], notes: List[str],
@@ -743,14 +723,12 @@ def _check_rasp(strings_list: List[str], symbol_names: List[str], file_path: str
             location_symbol="binary-wide string/symbol scan (no signal found)"))
 
 
-# com.apple.developer.associated-domains is an entitlements key, never an
-# Info.plist key, so Universal Links can only be read out of the signature blob.
 _CSMAGIC_EMBEDDED_ENTITLEMENTS = b"\xfa\xde\x71\x71"
 _MAX_ENTITLEMENTS_BLOB = 1_000_000
 
 
 def extract_entitlements_from_binary(binary_path: str) -> Dict[str, Any]:
-    """Read entitlements out of a Mach-O code signature. {} means unreadable."""
+    """{} = unreadable."""
     try:
         with open(binary_path, "rb") as f:
             data = f.read()
@@ -780,8 +758,6 @@ def extract_entitlements_from_binary(binary_path: str) -> Dict[str, Any]:
     return {}
 
 
-# Apple back-deployment dylibs bundled directly under Frameworks/, matched by
-# filename convention rather than by the ObjC/Swift class-prefix convention.
 _APPLE_REDIST_DYLIB_PREFIXES = ("libswift", "libSystem", "libobjc", "libc++", "libz.",
                                  "libsqlite3", "libicucore", "libnetwork", "libDER")
 
@@ -900,7 +876,7 @@ _UNCONFIRMED_ORIGIN_SUMMARY = (
 
 
 def _tag_unconfirmed_origin(findings: List[Dict[str, Any]], reason: str) -> None:
-    """Tag, never suppress, every finding from an unconfirmed-origin framework."""
+    """Mark, never drop."""
     for f in findings:
         f["name"] = f"[Unconfirmed Origin] {f['name']}"
         f["origin_uncertain"] = True
@@ -924,7 +900,6 @@ def _dedupe_findings(findings: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
 
 
 def analyze_ipa(ipa_path: str, override_config: Optional[ScopeConfig] = None) -> Dict[str, Any]:
-    """Analyze one .ipa. override_config wins over the automatic framework classification."""
     result: Dict[str, Any] = {
         "ok": False,
         "error": None,
@@ -934,6 +909,7 @@ def analyze_ipa(ipa_path: str, override_config: Optional[ScopeConfig] = None) ->
         "rule_defs": all_rule_defs(),
         "objc_reader_used": False,
         "notes": [],
+        "coverage_gaps": [],  # (short label, note)
     }
 
     if not BINPARSE_AVAILABLE:
@@ -962,7 +938,7 @@ def analyze_ipa(ipa_path: str, override_config: Optional[ScopeConfig] = None) ->
                 and n.split("/", 1)[0].lower() == "payload"
             ]
             if not info_plist_candidates:
-                # Some re-zips do not keep a clean Payload/ root.
+                # Some re-zipped packages have no clean Payload/ root.
                 info_plist_candidates = sorted(
                     (n for n in names if n.endswith(".app/Info.plist")),
                     key=lambda n: n.count("/"))
@@ -1028,7 +1004,7 @@ def analyze_ipa(ipa_path: str, override_config: Optional[ScopeConfig] = None) ->
                         "This IPA is FairPlay-encrypted (App Store DRM). This local run reads "
                         "its cleartext surface: Info.plist, entitlements, URL schemes / ATS, "
                         "linked and embedded frameworks, Objective-C metadata; `narvy scan "
-                        "--upload` adds ML triage and MASVS mapping on that surface. The app's "
+                        "--upload` adds MASVS mapping on that surface. The app's "
                         "own code is encrypted in the file. Narvy dynamic analysis runs the app "
                         "on a real device, where it is decrypted, and covers that code for most "
                         "apps; apps with strong anti-tampering protection can block the "
@@ -1076,12 +1052,12 @@ def analyze_ipa(ipa_path: str, override_config: Optional[ScopeConfig] = None) ->
                             f"Obj-C reader failed to parse the main binary ({objc_reader_err}) - "
                             f"continuing with symbol-table-only Obj-C detection for "
                             f"this binary.")
+                        result["coverage_gaps"].append((_OBJC_GAP, result["notes"][-1]))
                 else:
                     result["notes"].append(_objc_reader_missing_note())
+                    result["coverage_gaps"].append((_OBJC_GAP, result["notes"][-1]))
                 result["objc_reader_used"] = objc_reader_used
 
-                # Apple's two packaging shapes for an embedded dependency: a bare
-                # "X.dylib" file, or an "X.framework/" directory.
                 fw_entries: Dict[str, Tuple[str, str]] = {}
                 for m in framework_members:
                     rel = m[len(frameworks_prefix):]
@@ -1101,8 +1077,6 @@ def analyze_ipa(ipa_path: str, override_config: Optional[ScopeConfig] = None) ->
                 override_vendor_fw = 0
                 for fw_entry, (kind, fw_binary_member) in sorted(fw_entries.items()):
                     fw_stripped = fw_entry[: -len(".framework")] if kind == "framework" else fw_entry[: -len(".dylib")]
-                    # A bare dylib has no Info.plist and so no bundle id, so the
-                    # filename convention has to be checked before classification.
                     if kind == "dylib" and fw_stripped.startswith(_APPLE_REDIST_DYLIB_PREFIXES):
                         skipped_fw += 1
                         continue
@@ -1122,9 +1096,7 @@ def analyze_ipa(ipa_path: str, override_config: Optional[ScopeConfig] = None) ->
                         tier, tier_reason = TIER_THIRD_PARTY, (
                             "forced third-party by .narvy-scope.yml 'vendor' override")
                     elif kind == "framework" and fw_stripped == "App" and "Flutter.framework" in fw_entries:
-                        # Flutter's layout: App.framework holds the app's own Dart
-                        # code compiled ahead of time (Flutter.framework is the
-                        # engine). Its bundle id is Flutter's, not the app's.
+                        # Flutter's App.framework holds the app's own code under Flutter's bundle id.
                         tier, tier_reason = TIER_FIRST_PARTY, (
                             "the app's own Dart code compiled ahead of time (Flutter)")
                     else:
@@ -1163,6 +1135,8 @@ def analyze_ipa(ipa_path: str, override_config: Optional[ScopeConfig] = None) ->
                             result["notes"], encrypted=encrypted)
 
                 _detect_cross_platform_framework(names + fw_names, result["notes"])
+                if result["notes"] and result["notes"][-1].startswith("Cordova/PhoneGap"):
+                    result["coverage_gaps"].append(("the app's HTML and JavaScript", result["notes"][-1]))
 
                 result["findings"] = _dedupe_findings(findings)
                 result["ok"] = True
@@ -1176,7 +1150,7 @@ def analyze_ipa(ipa_path: str, override_config: Optional[ScopeConfig] = None) ->
 
 def _safe_extract_member(zf: zipfile.ZipFile, member: str, dest_dir: str,
                           max_bytes: int = 3 * 1024 * 1024 * 1024) -> Optional[str]:
-    """Stream one zip member to disk under a size cap. None means skip-this-one."""
+    """None = skipped, over the size cap."""
     try:
         info = zf.getinfo(member)
     except KeyError:

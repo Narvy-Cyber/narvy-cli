@@ -1,4 +1,4 @@
-"""1.1.0 changes: nested iOS, exit codes, SCA wording, upload links, CI progress, engine limits."""
+"""Nested iOS, exit codes, SCA wording, upload links, CI progress, engine limits."""
 import io
 import json
 import os
@@ -29,8 +29,6 @@ def _console(monkeypatch):
     return buf
 
 
-# ------------------------------------------------------------ nested iOS
-
 def _igoat_like(root):
     _write(root, "server/app.rb", "get '/' do\n  params[:x]\nend\n")
     _write(root, "server/checkout.php", "<?php echo $_GET['p'];\n")
@@ -41,10 +39,6 @@ def _igoat_like(root):
 _APP_PBX = ("// !$*UTF8*$!\n{\n  A = { isa = PBXNativeTarget; name = Goat; productType = \"com.apple.product-type.application\"; };\n"
             "  B = { buildSettings = { PRODUCT_BUNDLE_IDENTIFIER = com.acme.goat; }; }; }\n")
 
-
-# 1.3.6: one scan = one app. An iOS project below a root that holds no web app
-# makes the repo an iOS repo; a web app next to it is another app (a note, not
-# a second surface).
 
 def test_nested_xcode_project_without_a_root_web_app_is_ios(tmp_path):
     root = str(tmp_path)
@@ -94,7 +88,7 @@ def test_loose_swift_note_points_at_a_real_directory(tmp_path):
     notes = cli_main._uncovered_surface_notes(root, "web-source")
     joined = " ".join(notes)
     assert "Native iOS" in joined
-    assert os.path.join(root, "native", "ios") in joined
+    assert "`narvy scan` on native/ios/" in joined and root not in joined
 
 
 def test_cmd_scan_of_a_web_app_with_an_ios_app_names_the_ios_app(monkeypatch, tmp_path):
@@ -135,8 +129,6 @@ def test_upload_splits_surfaces(monkeypatch, tmp_path):
     assert calls[0] == ("web-source", os.path.basename(str(tmp_path)), ["server/a.php"])
     assert calls[1] == ("ios-source", "App", ["V.swift"])
 
-
-# ------------------------------------------------------------ exit codes
 
 def _run_cli(*argv):
     env = dict(os.environ, NARVY_TELEMETRY="0")
@@ -180,8 +172,6 @@ def test_fail_on_threshold_is_still_1():
     assert e.value.code == 1
 
 
-# ------------------------------------------------------------ SCA wording
-
 def test_sca_zero_dependencies_is_not_applicable_not_clean(monkeypatch):
     buf = _console(monkeypatch)
     assert cli_main._sca_not_applicable({"unique_dependencies_detected": 0,
@@ -197,8 +187,6 @@ def test_sca_with_dependencies_keeps_normal_line(monkeypatch):
     _console(monkeypatch)
     assert not cli_main._sca_not_applicable({"unique_dependencies_detected": 3}, "apk")
 
-
-# ------------------------------------------------------------ upload links
 
 def test_scan_link_is_absolute(monkeypatch):
     monkeypatch.setattr(cli_main.uploader, "API_BASE", "https://narvy.io")
@@ -244,8 +232,6 @@ def test_scope_tip_links_public_docs():
     assert cli_main.DOCS_URL.startswith("https://")
 
 
-# ------------------------------------------------------------ CI progress
-
 def test_plain_progress_prints_heartbeat():
     buf = io.StringIO()
     con = Console(file=buf, width=200, force_terminal=False, no_color=True)
@@ -266,8 +252,6 @@ def test_plain_progress_heartbeat_can_be_disabled(monkeypatch):
         time.sleep(0.1)
     assert "still running" not in buf.getvalue()
 
-
-# ------------------------------------------------------------ engine resources
 
 def test_resource_args_cap_jobs_and_memory(monkeypatch):
     monkeypatch.delenv("NARVY_ENGINE_JOBS", raising=False)
@@ -294,8 +278,6 @@ def test_php_packs_run_single_worker():
 
 
 def test_pattern_only_packs_keep_one_group(tmp_path):
-    # 1.1.2: packs holding a taint rule each get their own single-worker run
-    # (engine -j > 1 drops taint results); pattern-only packs still share one.
     a, b = tmp_path / "a.yml", tmp_path / "b.yml"
     for p in (a, b):
         p.write_text("rules:\n- id: x\n  pattern: foo()\n  languages: [python]\n"
@@ -362,8 +344,6 @@ def test_batched_scan_finds_the_same_as_a_single_run(tmp_path, monkeypatch):
     assert single and key(single) == key(batched)
 
 
-# ------------------------------------------------------------ premium split
-
 _FRAMEWORK_TOKENS = ("spring", "django", "drf", "flask", "fastapi", "express", "nestjs",
                      "laravel", "blade", "symfony", "rails", "gin", "jpa", "mybatis")
 
@@ -380,8 +360,7 @@ def _shipped_rule_ids():
     return ids
 
 
-# Cookie-flag hygiene is community on every plan, Flask included (1.1.1).
-_COMMUNITY_FRAMEWORK_IDS = {
+_SHIPPED_FRAMEWORK_IDS = {
     "narvy.python.session.flask-set-cookie-missing-httponly.flask-set-cookie-missing-httponly",
     "narvy.python.session.flask-set-cookie-missing-secure.flask-set-cookie-missing-secure",
 }
@@ -391,13 +370,13 @@ def test_no_framework_specific_rule_is_shipped():
     import re
     tok = re.compile(r"(?:^|[.\-_])(" + "|".join(_FRAMEWORK_TOKENS) + r")(?:[.\-_]|$)", re.I)
     bad = [(p, i) for p, i in _shipped_rule_ids()
-           if tok.search(i) and not p.startswith("web/secrets") and i not in _COMMUNITY_FRAMEWORK_IDS]
+           if tok.search(i) and not p.startswith("web/secrets") and i not in _SHIPPED_FRAMEWORK_IDS]
     assert bad == []
     shipped = {i for _, i in _shipped_rule_ids()}
-    assert _COMMUNITY_FRAMEWORK_IDS <= shipped
+    assert _SHIPPED_FRAMEWORK_IDS <= shipped
 
 
-def test_no_local_house_packs_are_shipped():
+def test_no_extra_rule_folder_is_shipped():
     root = os.path.join(os.path.dirname(cli_main.__file__), "rules", "web", "local")
     leftover = []
     if os.path.isdir(root):
@@ -419,16 +398,16 @@ def test_every_shipped_pack_is_valid_and_alias_free():
         assert r.returncode == 0, (p, r.stdout[-500:], r.stderr[-500:])
 
 
-def test_premium_note_only_for_matching_frameworks(tmp_path):
+def test_online_checks_note_only_for_matching_frameworks(tmp_path):
     root = str(tmp_path)
     _write(root, "requirements.txt", "Django==4.2\n")
     _write(root, "manage.py", "")
-    counts = web_sa.detect_premium_frameworks(root)
-    assert counts == {"django": web_sa.PREMIUM_CHECKS["django"][1]}
-    note = web_sa.premium_checks_note(counts)
+    counts = web_sa.detect_online_checks(root)
+    assert counts == {"django": web_sa.ONLINE_CHECKS["django"][1]}
+    note = web_sa.online_checks_note(counts)
     assert "Django" in note and "paid plan" in note
     plain = tmp_path / "plain"
     plain.mkdir()
     _write(str(plain), "requirements.txt", "requests==2.31\n")
-    assert web_sa.detect_premium_frameworks(str(plain)) == {}
-    assert web_sa.premium_checks_note({}) is None
+    assert web_sa.detect_online_checks(str(plain)) == {}
+    assert web_sa.online_checks_note({}) is None

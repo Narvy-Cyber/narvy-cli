@@ -1,4 +1,4 @@
-"""Android binary FP tests: stack protector, JNI vendor libs, PendingIntent, exported components, API keys."""
+"""Android binaries: stack protector, JNI vendor libs, PendingIntent, exported components, API keys."""
 import os
 import shutil
 import struct
@@ -63,7 +63,6 @@ def test_controlled_compile_proves_the_ambiguity():
     with tempfile.TemporaryDirectory() as tmp:
         on = build(nobuf, "-fstack-protector-strong", tmp, "nobuf")
         off = build(nobuf, "-fno-stack-protector", tmp, "nobuf")
-        # Protection on, no canary symbol emitted.
         assert not has_sym(on), (
             "compiler emitted a canary for a function with no stack buffer; "
             "the premise of this fix would no longer hold"
@@ -73,8 +72,6 @@ def test_controlled_compile_proves_the_ambiguity():
             "with no stack buffer, -fstack-protector-strong and "
             "-fno-stack-protector must produce identical output"
         )
-        # Control: a real stack buffer DOES get instrumented, so the check is
-        # not simply always-silent.
         assert has_sym(build(withbuf, "-fstack-protector-strong", tmp, "withbuf"))
         assert not has_sym(build(withbuf, "-fno-stack-protector", tmp, "withbuf"))
 
@@ -84,7 +81,6 @@ def _a64(words):
 
 
 def test_aarch64_pure_register_spill_frame_is_not_instrumentable():
-    """Heap buffer, stack only used to spill registers: nothing to protect."""
     code = _a64([
         0xA9BE7BFD,  # stp  x29, x30, [sp, #-0x20]!
         0xF9000BF3,  # str  x19, [sp, #0x10]
@@ -122,7 +118,6 @@ def test_arm32_thumb_and_a32_forms_detected():
     assert _arm32_takes_stack_address(struct.pack("<I", 0xE28D1018))  # ADD r1, sp, #24
     assert _arm32_takes_stack_address(struct.pack("<H", 0xA906))      # ADD r1, SP, #24
     assert _arm32_takes_stack_address(struct.pack("<H", 0x466C))      # MOV r4, SP
-    # ADD sp, sp, #imm / plain data ops are not evidence
     assert not _arm32_takes_stack_address(struct.pack("<I", 0xE28DD018))
 
 
@@ -200,7 +195,6 @@ def test_pending_intent_with_immutable_flag_is_not_reported(tmp_path, flags, lab
 
 
 def test_pending_intent_without_any_mutability_flag_is_still_reported(tmp_path):
-    """Android 12+ requires an explicit flag, so the genuine bug must fire."""
     src = (
         "class A {\n"
         "  void f(Context c, Intent i) {\n"
@@ -233,8 +227,6 @@ def test_explicit_mutable_is_kept_and_reworded(tmp_path):
     assert "Mutable" in out[0]["name"]
     assert "setComponent" in out[0]["details"]["recommendation"]
 
-
-# A LAUNCHER entry point is not an export vulnerability.
 
 _LAUNCHER_ALIAS = """<?xml version="1.0" encoding="utf-8"?>
 <manifest package="com.example.app">

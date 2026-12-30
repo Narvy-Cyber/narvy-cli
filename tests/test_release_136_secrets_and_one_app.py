@@ -1,9 +1,4 @@
-"""1.3.6: config-line secret masking (hosted-engine parity), masked web-scan
-bodies, iOS repos with a tooling Gemfile, one app per scan.
-
-Every secret value is generated at run time (no literal in this file); no
-assertion message carries a value.
-"""
+"""Masking of config lines and web responses, iOS repos with a Gemfile, one app per scan."""
 from __future__ import annotations
 
 import argparse
@@ -74,10 +69,6 @@ def _write(root, rel, text="x\n"):
         fh.write(text)
 
 
-# ---------------------------------------------------------------------------
-# 1. Config-line values: the whole value, in every output
-# ---------------------------------------------------------------------------
-
 def _config_findings(root, v):
     _write(root, ".env", _env_text(v))
     _write(root, "res/application.properties", f"spring.datasource.password={v['props']}\n")
@@ -96,11 +87,9 @@ def test_config_line_values_are_described_whole(tmp_path):
     secret_output.present_cli_findings(fs, str(tmp_path), "web-source")
     assert _pieces(json.dumps(fs, ensure_ascii=False), v) == []
     descs = [f["details"]["description"] for f in fs]
-    # every value is named (masked), with its real first characters
     assert all("Value (masked):" in d for d in descs)
     for d, key in zip(descs, ("lead", "dlead", "mid", "slash", "stars", "dots")):
         assert v[key][:2] + sp.MASK_FILL[:1] in d or v[key][:4] + sp.MASK_FILL[:1] in d
-    # A#B is one value (its length is the whole value's), never the part before '#'
     assert f"{len(v['mid'])} characters long" in descs[2]
 
 
@@ -124,7 +113,7 @@ def fake_config_scan(tmp_path, monkeypatch):
     _write(root, "package.json", '{"name":"svc","version":"1.0.0"}')
     monkeypatch.setattr(cli_main, "_detect_scan_mode", lambda p: "web-source")
     monkeypatch.setattr(cli_main, "_run_web_source_scan", lambda p: (copy.deepcopy(fs), [], {}))
-    monkeypatch.setattr(cli_main.web_source_analyzer, "detect_premium_frameworks", lambda p: {})
+    monkeypatch.setattr(cli_main.web_source_analyzer, "detect_online_checks", lambda p: {})
     return root, v
 
 
@@ -181,7 +170,6 @@ def test_web_scan_exposed_env_body_is_masked():
            "evidence": env.splitlines(), "matcher_name": "", "tags": ["exposure", "config"]}]
     secret_output.present_web_findings(fs)
     assert _pieces(json.dumps(fs, ensure_ascii=False), v) == []
-    # the rest of the line stays readable
     assert "API_SECRET=" + v["lead"][:4] in fs[0]["response_raw"]
     assert "HTTP/1.1 200 OK" in fs[0]["response_raw"]
 
@@ -193,10 +181,6 @@ def test_web_scan_body_without_credentials_is_unchanged():
     secret_output.present_web_findings(fs)
     assert fs[0]["response_raw"] == body and fs[0]["evidence"] == ["nginx"]
 
-
-# ---------------------------------------------------------------------------
-# 3. iOS repo with a tooling Gemfile at the root
-# ---------------------------------------------------------------------------
 
 def _pbx(bundle_id="com.acme.app"):
     return ("// !$*UTF8*$!\n{ objects = {\n"
@@ -230,8 +214,6 @@ def test_ios_repo_with_tooling_gemfile_is_ios_source(tmp_path):
     samples = _ios_multi_sample(root)
     assert cli_main._detect_scan_mode(root) == "ios-source"
     plan = app_inventory.one_app_plan(root, "ios-source")
-    # one scan = one app: the samples have their own bundle ids, so one is
-    # analysed and every other one gets a note
     chosen = [os.path.relpath(d, root) for d, _k, _l in plan["chosen"]]
     others = sorted(os.path.relpath(d, root) for d, _k, _l in plan["others"])
     assert len(chosen) == 1 and sorted(chosen + others) == sorted(samples)
@@ -282,10 +264,6 @@ def test_sdk_with_an_example_ios_app_is_not_ios(tmp_path):
     _xcodeproj(root, "example/ios/Demo.xcodeproj")
     assert cli_main._detect_scan_mode(root) == "web-source"
 
-
-# ---------------------------------------------------------------------------
-# 4. One app per scan; a cross-platform app is one app (JS + native shells)
-# ---------------------------------------------------------------------------
 
 def _rn_app(root, rel=""):
     j = lambda p: os.path.join(rel, p) if rel else p  # noqa: E731
@@ -366,13 +344,11 @@ def test_two_apps_one_analysed_one_note(tmp_path, layout):
     plan = app_inventory.one_app_plan(root, mode)
     assert [os.path.relpath(d, root) for d, _k, _l in plan["chosen"]] == [chosen]
     assert [(os.path.relpath(d, root), lbl) for d, _k, lbl in plan["others"]] == [other]
-    # a finding in the other app is not this scan's; one at the chosen app's place is
     assert app_inventory.in_other_app(os.path.join(other[0], "x.js"), root, plan)
     assert not app_inventory.in_other_app("app/src/main/AndroidManifest.xml", root, plan) \
         or layout != "android_root_rn_sub"
-    notes = cli_main._other_app_notes(root, plan["others"])
+    notes = cli_main._other_app_notes(root, plan)[0]
     assert len(notes) == 1 and f"({other[1]}, {other[0]}/)" in notes[0]
-    # the other app's own shells get no second, generic note
     generic = cli_main._uncovered_surface_notes(root, mode, app_plan=plan)
     assert not any(other[0] in n for n in generic), generic
 
@@ -383,10 +359,9 @@ def test_cmd_scan_merges_the_shells_and_drops_other_apps(monkeypatch, tmp_path):
     _write(root, "server/package.json", '{"name":"s","dependencies":{"express":"4.18.0"}}')
     _write(root, "server/index.js", "require('express')();\n")
     _console(monkeypatch)
-    monkeypatch.setattr(cli_main.web_source_analyzer, "detect_premium_frameworks", lambda p: {})
+    monkeypatch.setattr(cli_main.web_source_analyzer, "detect_online_checks", lambda p: {})
     web = [{"rule_id": "eval", "name": "e", "severity": "HIGH", "file_path": "App.js", "line": 1},
            {"rule_id": "eval", "name": "e", "severity": "HIGH", "file_path": "server/index.js", "line": 1},
-           # the same place as an Android-engine finding: kept once
            {"rule_id": "generic-secret", "name": "s", "severity": "HIGH",
             "file_path": "android/app/src/main/java/com/m/M.java", "line": 1}]
     monkeypatch.setattr(cli_main, "_run_web_source_scan", lambda p: (copy.deepcopy(web), [], {}))
@@ -427,10 +402,6 @@ def test_upload_of_a_cross_platform_app_is_one_app(monkeypatch, tmp_path):
     cli_main._submit_results_by_surface(findings, "web-source", str(tmp_path), meta)
     assert calls == [("web-source", ["App.js", os.path.join("ios", "m", "A.swift")])]
 
-
-# ---------------------------------------------------------------------------
-# Generated bundles and nested node_modules
-# ---------------------------------------------------------------------------
 
 def test_minified_js_is_detected_and_hand_written_js_with_one_long_line_is_not(tmp_path):
     mini = tmp_path / "vendor.js"
@@ -519,7 +490,7 @@ def test_two_web_apps_are_two_apps_and_shared_packages_are_not_apps(tmp_path):
     plan = app_inventory.one_app_plan(root, cli_main._detect_scan_mode(root))
     assert [os.path.relpath(d, root) for d, _k, _l in plan["chosen"]] == ["admin"]
     assert [os.path.relpath(d, root) for d, _k, _l in plan["others"]] == ["shop"]
-    notes = cli_main._other_app_notes(root, plan["others"])
+    notes = cli_main._other_app_notes(root, plan)[0]
     assert len(notes) == 1 and "narvy scan" in notes[0] and "shop" in notes[0]
 
 
@@ -576,10 +547,6 @@ def test_sdk_examples_and_samples_stay_ignored(tmp_path):
     assert app_inventory.app_inventory(root) == []
 
 
-# ---------------------------------------------------------------------------
-# Secrets in a short hand-written file; every web-scan exposure
-# ---------------------------------------------------------------------------
-
 def test_one_long_line_config_file_keeps_its_secrets(tmp_path):
     p = tmp_path / "config.js"
     p.write_text('module.exports={stripeKey:"' + _mixed(30) + '",region:"eu-west-3",mode:"production",'
@@ -627,6 +594,5 @@ def test_web_scan_lab_no_piece_in_json_text_or_sarif():
     as_text = "\n".join(f"[{f['severity'].upper()}] {f['title']} - {f['url']}" for f in fs)
     for text in (as_json, as_sarif, as_text):
         assert _pieces(text, {str(i): s for i, s in enumerate(secrets)}) == []
-    # the rest of the body stays readable
     assert "host = db" in fs[4]["response_raw"] and "define('DB_PASSWORD', '" in fs[3]["response_raw"]
     assert "@git.example.org" in fs[1]["response_raw"]

@@ -1,20 +1,4 @@
-"""The body `narvy cloud-scan --upload` sends: findings and scan metadata only.
-
-Built from an allow-list of finding fields, never from the raw provider report,
-and checked before it leaves the machine. The upload is refused, not sent,
-when any text in it carries:
-
-- a value of a credential environment variable (AWS, Google);
-- a secret of the credentials the scan actually used: the AWS key id, secret
-  and session token the boto3 chain resolved (profile, SSO, env, role), the
-  Google access token and refresh token (ADC);
-- a credential shape: AWS key id (AKIA/ASIA/...), private key block, Google
-  OAuth access token (ya29.), Google OAuth client secret (GOCSPX-), Google
-  refresh token (1//).
-
-Every string of the body is checked as it is, nested values included, so a
-secret that JSON would escape is still found.
-"""
+"""Body of `narvy cloud-scan --upload`: findings and metadata, never a credential."""
 
 from __future__ import annotations
 
@@ -23,15 +7,13 @@ import os
 import re
 from typing import Any, Dict, Iterable, Iterator, List, Optional
 
-# Fields of a normalized finding (narvy.cloud.normalize) that are uploaded.
 FINDING_FIELDS = (
     "id", "title", "type", "rule_id", "cloud_rule_id", "severity", "category",
     "description", "file", "location", "line", "cwe", "cis", "owasp",
     "remediation", "engine", "confidence", "surface", "discriminator",
 )
 
-# Environment variables that hold credential material for the AWS and Google
-# credential chains. Their VALUES must never appear in an upload.
+# Their values must never appear in an upload.
 CREDENTIAL_ENV_VARS = (
     "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN",
     "AWS_SECURITY_TOKEN", "AWS_WEB_IDENTITY_TOKEN_FILE",
@@ -51,7 +33,7 @@ _MIN_SECRET_LEN = 8
 
 
 class CredentialInPayload(RuntimeError):
-    """The upload body carries credential material: it is not sent."""
+    pass
 
 
 def _as_text(v: Any) -> Any:
@@ -67,7 +49,7 @@ def _clean_finding(f: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def coverage_summary(coverage: Optional[Dict[str, Any]]) -> Dict[str, Any]:
-    """Status and count only: the error strings stay local (they name ARNs and APIs)."""
+    """Status and count only: error strings name ARNs and stay local."""
     cov = coverage or {}
     try:
         skipped = max(0, int(cov.get("checks_skipped") or 0))
@@ -80,9 +62,7 @@ def coverage_summary(coverage: Optional[Dict[str, Any]]) -> Dict[str, Any]:
 
 
 def provider_secrets(provider: str, environ=None) -> List[str]:
-    """The secret values of the credentials this process uses for ``provider``:
-    resolved through the same chains the scan used, kept in memory only to
-    check the upload against them."""
+    """Kept in memory only, to check the upload."""
     out: List[str] = []
     if provider == "aws":
         try:
@@ -91,7 +71,7 @@ def provider_secrets(provider: str, environ=None) -> List[str]:
             if creds is not None:
                 fz = creds.get_frozen_credentials()
                 out += [fz.access_key, fz.secret_key, fz.token]
-        except Exception:  # noqa: BLE001 - no resolvable credentials: nothing to add
+        except Exception:  # noqa: BLE001
             pass
     if provider == "gcp":
         try:
@@ -152,7 +132,6 @@ def _strings(v: Any) -> Iterator[str]:
 
 def assert_no_credentials(body: Dict[str, Any], environ=None,
                           secrets: Optional[Iterable[str]] = None) -> None:
-    """Raise CredentialInPayload when ``body`` carries credential material."""
     env = os.environ if environ is None else environ
     named = []
     for name in CREDENTIAL_ENV_VARS:

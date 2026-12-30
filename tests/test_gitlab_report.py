@@ -1,12 +1,4 @@
-"""--output gitlab: GitLab SAST report (artifacts:reports:sast).
-
-GitLab's merge request security widget and pipeline Security tab read a
-report declared under artifacts:reports:sast that validates against GitLab's
-security report schema; a SARIF kept as a plain artifact is never read. The
-output is validated against the OFFICIAL schema files (security-report-schemas,
-dist/sast-report-format.json, tags v15.2.1 and v15.2.4, copied unmodified under
-tests/fixtures/gitlab_security_report_schemas/).
-"""
+"""--output gitlab: GitLab SAST report (artifacts:reports:sast)."""
 
 import argparse
 import io
@@ -109,8 +101,6 @@ def test_empty_scan_is_a_valid_report():
 
 
 def test_cmd_scan_output_gitlab_writes_the_report(monkeypatch, tmp_path):
-    """--output gitlab through cmd_scan (engines stubbed): default file name,
-    schema-valid, and a finding without a source line attached to the APK."""
     target = tmp_path / "app.apk"
     with zipfile.ZipFile(target, "w") as z:
         z.writestr("stub", "stub")
@@ -142,10 +132,47 @@ def test_gitlab_template_declares_reports_sast_and_gates_in_a_second_job():
     assert job["artifacts"]["reports"]["sast"] == "gl-sast-report.json"
     script = " ".join(job["script"])
     assert "--output gitlab --file gl-sast-report.json" in script
-    # GitLab ingests a security report only from a job that succeeds: the scan
-    # job records the --fail-on exit code instead of failing...
     assert "--fail-on high || echo $? > narvy-exit-code" in script
-    # ...and the gate job fails the pipeline with it.
     gate = d["narvy_gate"]
     assert gate["needs"] == [{"job": "narvy_sast", "artifacts": True}]
     assert 'exit "$(cat narvy-exit-code)"' in " ".join(gate["script"])
+
+
+def _one(finding, rule):
+    sarif = generate_sarif_report([finding], [rule])
+    report = gitlab_sast_from_cli_sarif(sarif, version="1.2.2", started=1760000000.0, ended=1760000001.0)
+    _validate(report)
+    return report["vulnerabilities"][0], sarif["runs"][0]["results"][0]
+
+
+def test_the_fix_is_the_solution_and_is_not_written_twice():
+    vuln, result = _one(_finding("R", "HIGH"), _rule("R", "HIGH"))
+    assert vuln["solution"] == "fix it" and vuln["description"] == "R description"
+    assert "recommendation" not in result["properties"] and "title" not in result["properties"]
+
+
+def test_the_finding_s_own_title_and_fix_win():
+    finding, rule = _finding("R", "MEDIUM"), dict(_rule("R", "HIGH"), name="Generic title")
+    finding.update(name="Exact title")
+    finding["details"]["recommendation"] = "Update a to version 2 or later."
+    vuln, _ = _one(finding, rule)
+    assert (vuln["name"], vuln["solution"]) == ("Exact title", "Update a to version 2 or later.")
+
+
+def test_a_rule_without_a_fix_has_no_solution():
+    finding, rule = _finding("R", "HIGH"), _rule("R", "HIGH")
+    del finding["details"]["recommendation"], rule["details"]["recommendation"]
+    assert "solution" not in _one(finding, rule)[0]
+
+
+@pytest.mark.parametrize("line,shown", [(12, 12), (None, 1), (0, 1), ("7", 1)])
+def test_line(line, shown):
+    vuln, result = _one(_finding("R", "HIGH", line=line), _rule("R", "HIGH"))
+    assert vuln["location"]["start_line"] == vuln["location"]["end_line"] == shown
+    assert result["locations"][0]["physicalLocation"]["region"]["startLine"] == shown
+
+
+def test_a_very_long_fix_fits_the_schema():
+    finding = _finding("R", "HIGH")
+    finding["details"]["recommendation"] = "x" * 9000
+    assert len(_one(finding, _rule("R", "HIGH"))[0]["solution"]) == 7000

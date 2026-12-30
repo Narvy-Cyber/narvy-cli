@@ -38,8 +38,6 @@ def _make_flutter(root):
 
 
 def test_react_native_scans_js_and_flags_native():
-    # RN/Capacitor: JS/TS is the primary surface -> web-source; native shell is
-    # confined under android/ so it is left uncovered with a loud note.
     with tempfile.TemporaryDirectory() as root:
         _make_rn(root)
         mode = main._detect_scan_mode(root)
@@ -51,8 +49,6 @@ def test_react_native_scans_js_and_flags_native():
 
 
 def test_expo_monorepo_with_scattered_native_modules_is_web_source():
-    # Native code only under modules/x/android and modules/x/ios still counts as
-    # a JS-primary hybrid, with a tree-wide note.
     with tempfile.TemporaryDirectory() as root:
         _write(root, "package.json", '{"name":"app","dependencies":{"expo":"51.0.0"}}')
         _write(root, "src/App.tsx", "export default function A(){ return null; }\n")
@@ -68,8 +64,6 @@ def test_expo_monorepo_with_scattered_native_modules_is_web_source():
 
 
 def test_native_android_with_stray_root_package_json_stays_android():
-    # A root Gradle project with a tooling package.json and a helper .js must
-    # stay android-source.
     with tempfile.TemporaryDirectory() as root:
         _write(root, "settings.gradle", "include ':app'\n")
         _write(root, "build.gradle", "// top level\n")
@@ -93,14 +87,12 @@ def test_flutter_flags_dart_and_ios():
 
 
 def test_pure_single_surface_projects_get_no_note():
-    # Pure Android (no JS/Dart/ios tree).
     with tempfile.TemporaryDirectory() as root:
         _write(root, "settings.gradle", "include ':app'\n")
         _write(root, "app/build.gradle", "apply plugin: 'com.android.application'\n")
         _write(root, "app/src/main/AndroidManifest.xml", "<manifest/>")
         _write(root, "app/src/main/java/com/app/Main.java", "class Main {}\n")
         assert main._uncovered_surface_notes(root, main._detect_scan_mode(root)) == []
-    # Pure web (JS is the scanned surface, so no note).
     with tempfile.TemporaryDirectory() as root:
         _write(root, "package.json", '{"name":"x","dependencies":{"express":"4.0.0"}}')
         _write(root, "app.js", "const x = 1;\n")

@@ -20,7 +20,6 @@ def test_real_app_dirs_not_skipped():
     """Must not over-match: real app-code directories must still scan."""
     assert not source_analyzer._is_extra_skip_path("Sources/NetworkKit/Networking.swift")
     assert not source_analyzer._is_extra_skip_path("App/Login/LoginViewController.swift")
-    # "...Testing" is a different word from "...Tests".
     assert not source_analyzer._is_extra_skip_path("App/ABTesting/Experiment.swift")
 
 

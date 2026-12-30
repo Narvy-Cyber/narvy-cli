@@ -1,10 +1,4 @@
-"""narvy/baas_security.py: Supabase / Firebase access control and
-client-shipped secrets of apps built with AI app builders (same checks as the
-narvy.io source scan).
-
-Includes the negative cases: the Supabase anon key and the Firebase web config
-alone are public by design and must not raise a finding.
-"""
+"""Supabase and Firebase access control, and secrets shipped to the client."""
 import base64
 import json
 import os
@@ -32,8 +26,6 @@ def _types(fs):
 def _pkg(root):
     _w(root, "package.json", json.dumps({"dependencies": {"@supabase/supabase-js": "^2.0.0"}}))
 
-
-# --------------------------------------------------------------------------- negatives
 
 def test_anon_key_alone_is_not_a_finding(tmp_path):
     _pkg(tmp_path)
@@ -72,12 +64,9 @@ def test_flutter_firebase_config_dart_is_client_context():
          "evidence": 'apiKey: "AIzaSyA1234567890abcdefghijklmnopqrstuv",'}
     assert _is_client_context(f) is True
     assert classify(f)["public"] is True
-    # a real server folder stays server-side
     g = dict(f, location="backend/firebase/config.ts:8")
     assert _is_client_context(g) is False
 
-
-# --------------------------------------------------------------------------- Supabase SQL
 
 def test_table_without_rls_and_disabled(tmp_path):
     _pkg(tmp_path)
@@ -105,7 +94,6 @@ def test_rls_enabled_in_do_block_is_not_claimed(tmp_path):
 
 
 def test_non_public_schema_and_plain_postgres_ignored(tmp_path):
-    # auth.* stub (CI) and a non-Supabase project's schema.sql
     _w(tmp_path / "plain", "db/schema.sql", "create table users (id int, role text);\n")
     assert scan_baas_security(str(tmp_path / "plain")) == []
     _w(tmp_path / "sb", "supabase/ci_stubs.sql", "create table if not exists auth.users (id uuid primary key);\n")
@@ -158,8 +146,6 @@ create trigger protect_admin before update on public.members for each row execut
     assert "contacts" not in fs[0]["description"] and "members" not in fs[0]["description"]
 
 
-# --------------------------------------------------------------------------- Firebase
-
 def test_firestore_rules(tmp_path):
     _w(tmp_path, "firestore.rules", """rules_version = '2';
 service cloud.firestore {
@@ -208,8 +194,6 @@ service firebase.storage {
     assert all(f["severity"] == "Critical" for f in fs)
 
 
-# --------------------------------------------------------------------------- secrets
-
 def test_service_role_jwt_committed(tmp_path):
     _w(tmp_path, "src/lib/supabase.ts", f'export const admin = createClient(URL, "{_jwt("service_role")}");\n')
     fs = scan_baas_security(str(tmp_path))
@@ -218,7 +202,6 @@ def test_service_role_jwt_committed(tmp_path):
 
 
 def test_supabase_local_demo_key_and_env_template_are_quiet(tmp_path):
-    # the published local-development service_role key (iss=supabase-demo)
     demo = ("eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZS1kZW1vIiwicm9sZSI6InNlcnZpY2Vfcm9sZSIs"
             "ImV4cCI6MTk4MzgxMjk5Nn0.EGIM96RAZx35lJzdJsyH-qQwv8Hdp7fsn3W0YpN81IU")
     _w(tmp_path, "docs/local.md", f"SERVICE_ROLE_KEY={demo}\n")
@@ -248,8 +231,6 @@ def test_google_key_paid_ai_api_in_client(tmp_path):
     assert _types(fs) == ["BAAS_GOOGLE_KEY_PAID_API_CLIENT"]
     assert fs[0]["file"] == "src/Ocr.tsx" and "paid vision API" in fs[0]["description"]
 
-
-# --------------------------------------------------------------------------- endpoints
 
 _EDGE_AI = """import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 const openAIApiKey = Deno.env.get('OPENAI_API_KEY');
@@ -300,8 +281,6 @@ def test_express_ai_proxy_without_auth(tmp_path):
     assert scan_baas_security(str(tmp_path)) == []
 
 
-# --------------------------------------------------------------------------- FR + robustness
-
 def test_all_eight_rules_fire_and_convert(tmp_path):
     from narvy.baas_security import RULES, scan, rule_defs
     _pkg(tmp_path)
@@ -344,9 +323,7 @@ def test_never_raises_on_garbage(tmp_path):
 
 
 def test_paid_google_key_survives_secret_presentation(tmp_path):
-    """The secret layer calls a Google key in client code a public client key.
-    The paid-API finding keeps its own severity and wording, and never the
-    raw value."""
+    """The secret layer calls a Google key in client code a public client key."""
     from narvy import secret_output
     from narvy.baas_security import scan
     _w(tmp_path, "src/Ocr.tsx", 'const apiKey = "AIzaSyA1234567890abcdefghijklmnopqrstuv";\n'
@@ -370,8 +347,7 @@ def test_paid_api_key_flag_keeps_google_key_non_public():
 
 
 def test_bring_your_own_key_proxy_is_quiet(tmp_path):
-    """The route forwards the caller's own apiKey from the request body;
-    nothing of the app owner is spent."""
+    """The route forwards the caller's own apiKey from the request body; nothing of the app owner is spent."""
     _w(tmp_path, "app/api/images/generate/route.ts",
        "export async function POST(request) {\n  const { apiKey, prompt } = await request.json();\n"
        "  const r = await fetch('https://api.openai.com/v1/images', { headers: { Authorization: 'Bearer ' + apiKey } });\n"

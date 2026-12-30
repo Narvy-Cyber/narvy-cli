@@ -90,7 +90,6 @@ def test_reflected_xss_into_html_string(tmp_path):
 
 
 def test_framework_rules_are_not_shipped():
-    """Framework-specific rules (Laravel, Symfony, ...) are premium."""
     import yaml
     ids = [r["id"] for r in yaml.safe_load(open(PHP_PACK))["rules"]]
     assert not [i for i in ids if ".laravel." in i or ".symfony." in i or "blade" in i]

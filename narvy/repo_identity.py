@@ -1,16 +1,4 @@
-"""What the server needs to file an uploaded scan under the right app.
-
-The app used to be matched on the folder name only, so a GitHub archive
-("microservices-demo-main") was a different app from the clone
-("microservices-demo") and hit the asset limit. The upload now also sends the
-git remote and branch of the scanned folder when it is the root of a git
-checkout; the server matches on the remote, then on the name with and without
-the archive suffix (-main, -master, -<branch>, -<sha>). `--app` overrides all
-of it.
-
-Only the remote URL (credentials removed, local paths never) and the branch name are read; no
-other git data, and never any code.
-"""
+"""Git remote and branch sent with an upload. Never credentials or code."""
 import os
 import re
 import shutil
@@ -42,14 +30,7 @@ _LOCAL_PATH_RE = re.compile(r"^(?:[A-Za-z]:[\\/]|[A-Za-z]:$|[\\/.~])")
 
 
 def strip_credentials(url: Optional[str]) -> Optional[str]:
-    """The remote URL without user / password / token (a CI checkout carries
-    e.g. https://gitlab-ci-token:<token>@gitlab.com/...), or None when it
-    cannot be read with certainty. Never raises.
-
-    Parsed by hand, not with urlsplit: a password with an unencoded "/", "#"
-    or "?" (or a bad port) made urlsplit raise, or left part of the password
-    in the "path". Everything up to the LAST "@" is credentials, in every form
-    (scheme://, scp-like user@host:path, scheme-less user:pw@host/path)."""
+    """By hand: urlsplit leaks part of a password that holds "/", "#" or "?"."""
     raw = str(url or "").strip()
     if not raw or any(c.isspace() for c in raw):
         return None
@@ -57,11 +38,11 @@ def strip_credentials(url: Optional[str]) -> Optional[str]:
     m = re.match(r"^([A-Za-z][A-Za-z0-9+.-]*)://(.*)$", raw)
     if m:
         scheme, raw = m.group(1).lower(), m.group(2)
-        # file:// (and any non-network scheme) names a path on this machine.
+        # Any other scheme names a path on this machine.
         if scheme not in _NETWORK_SCHEMES:
             return None
     elif _LOCAL_PATH_RE.match(raw):
-        # C:/..., C:\..., \\server\share, /srv/..., ./..., ../..., ~/...: a local path.
+        # A local path.
         return None
     if "@" in raw:
         raw = raw.rsplit("@", 1)[1]
@@ -84,11 +65,7 @@ def strip_credentials(url: Optional[str]) -> Optional[str]:
 
 
 def repo_name(remote: Optional[str]) -> Optional[str]:
-    """The repository name of a remote (last path segment, without .git), or None.
-
-    A CI clone lives in a directory named by the runner, not after the repo
-    (Bitbucket .../build, Azure .../s, CircleCI ~/project), so the folder name
-    would file every repository under one app."""
+    """A CI clone's folder is named by the runner, not after the repository."""
     raw = str(remote or "").strip().rstrip("/")
     if not raw:
         return None
@@ -99,13 +76,10 @@ def repo_name(remote: Optional[str]) -> Optional[str]:
 
 
 def git_identity(target_path: str) -> Tuple[Optional[str], Optional[str]]:
-    """(remote URL without credentials, branch) of ``target_path`` when it is
-    the ROOT of a git checkout, else (None, None). A folder inside some other
-    repository (an extracted archive under a checked-out tree) is not that
-    repository."""
+    """(None, None) unless the folder is the root of a checkout."""
     try:
         return _git_identity(target_path)
-    except Exception:  # noqa: BLE001 - identity is best effort, never fail an upload
+    except Exception:  # noqa: BLE001
         return None, None
 
 
@@ -122,7 +96,7 @@ def _git_identity(target_path: str) -> Tuple[Optional[str], Optional[str]]:
         if names:
             remote = _git(path, "config", "--get", f"remote.{names[0]}.url")
     branch = _git(path, "symbolic-ref", "--short", "-q", "HEAD")
-    if not branch:  # detached (CI checkouts): name it from CI env if set
+    if not branch:  # detached, as in CI
         branch = (os.environ.get("GITHUB_HEAD_REF") or os.environ.get("GITHUB_REF_NAME")
                   or os.environ.get("CI_COMMIT_REF_NAME") or None)
     return strip_credentials(remote), branch

@@ -1,4 +1,4 @@
-"""Copy a checksum-pinned host auditor to a temp dir on the host, run it, then remove it."""
+"""Copy the host auditor to a temporary folder on the host, run it, remove it."""
 
 from __future__ import annotations
 
@@ -28,13 +28,11 @@ from .ssh_exec import (
 
 logger = logging.getLogger(__name__)
 
-# Bumping the version means re-verifying the upstream tarball signature before
-# recording the new hash.
+# Check the upstream signature before changing the version and its hash.
 AUDITOR_VERSION = externals.AUDITOR_VERSION
 AUDITOR_SHA256 = externals.AUDITOR_SHA256
 AUDITOR_URL = externals.AUDITOR_URL
 
-# The tmp fallback keeps unprivileged workers working when /opt is not writable.
 CACHE_DIRS = (
     "/opt/narvy/vendor",
     os.path.join(tempfile.gettempdir(), "narvy_vendor"),
@@ -43,18 +41,18 @@ CACHE_FILENAME = f"auditor-{AUDITOR_VERSION}.tar.gz"
 
 DOWNLOAD_TIMEOUT = 60
 _REMOTE_PREFIX = "/tmp/narvy_auditor_"
-# The only shape of path this module will ever `rm -rf` on a remote host.
+# The only path this module may `rm -rf` on a host.
 _WORKDIR_RE = re.compile(r"^/tmp/narvy_auditor_[0-9a-f]{16}$")
 
 _EXE = externals.AUDITOR_EXE
 _TREE = externals.AUDITOR_TREE
 
-# Non-interactive SSH sessions often omit sbin, where the auditor is usually installed.
+# SSH sessions often leave sbin out of PATH.
 _PROBE_PATH = "$PATH:/usr/local/sbin:/usr/sbin:/sbin"
 
 
 class AuditorBootstrapError(RuntimeError):
-    """The auditor could not be made available on the target. Message is always scrubbed."""
+    pass
 
 
 def _sha256_file(path: str) -> str:
@@ -122,7 +120,7 @@ def _download_tarball(timeout: int = DOWNLOAD_TIMEOUT) -> str:
 
             os.chmod(tmp_path, stat.S_IRUSR | stat.S_IWUSR |
                      stat.S_IRGRP | stat.S_IROTH)
-            # Checksum is verified before the file is published into the cache.
+            # The checksum is checked before this.
             os.replace(tmp_path, final)
             tmp_path = None
             logger.info("auditor_bootstrap: cached verified host auditor %s at %s",
@@ -157,14 +155,13 @@ def _scp_opts(conn: HostConn, key_path: Optional[str],
               known_hosts_path: str) -> list[str]:
     policy = "yes" if conn.known_host_key else conn.hostkey_policy
 
-    # Mirrors ssh_exec._base_ssh_opts: ambient identity uses no key/password.
     if conn.use_ambient_identity:
         return [
             "-o", f"StrictHostKeyChecking={policy}",
             "-o", f"UserKnownHostsFile={known_hosts_path}",
             "-o", "ConnectTimeout=15",
             "-o", f"User={conn.user}",
-            "-P", str(int(conn.port)),   # scp spells it -P, ssh spells it -p
+            "-P", str(int(conn.port)),  # scp uses -P, ssh uses -p
         ]
 
     opts = [
@@ -172,12 +169,12 @@ def _scp_opts(conn: HostConn, key_path: Optional[str],
         "-o", f"UserKnownHostsFile={known_hosts_path}",
         "-o", "ConnectTimeout=15",
         "-o", "NumberOfPasswordPrompts=1",
-        # Never offer this machine's own identities/agent to the target host.
+        # Never offer this machine's own keys to the host.
         "-o", "IdentitiesOnly=yes",
         "-o", "IdentityAgent=none",
-        # User via -o, not user@host, so no ssh option can be smuggled through.
+        # Not user@host: it could smuggle an ssh option.
         "-o", f"User={conn.user}",
-        "-P", str(int(conn.port)),   # scp spells it -P, ssh spells it -p
+        "-P", str(int(conn.port)),  # scp uses -P, ssh uses -p
     ]
     if key_path:
         opts += ["-i", key_path, "-o", "BatchMode=yes"]
@@ -206,7 +203,6 @@ def scp_to_remote(conn: HostConn, local_path: str, remote_path: str,
         kh_fd, known_hosts_path = tempfile.mkstemp(prefix="auditor_boot_kh_")
         with os.fdopen(kh_fd, "w") as kh:
             if conn.known_host_key:
-                # Non-default ports live under [host]:port in known_hosts.
                 entry_host = known_hosts_entry_host(conn.hostname, conn.port)
                 kh.write(f"{entry_host} {conn.known_host_key}\n")
 
@@ -217,9 +213,9 @@ def scp_to_remote(conn: HostConn, local_path: str, remote_path: str,
                 fh.write(conn.private_key)
                 if not conn.private_key.endswith("\n"):
                     fh.write("\n")
-            os.chmod(key_path, stat.S_IRUSR | stat.S_IWUSR)  # 0600
+            os.chmod(key_path, stat.S_IRUSR | stat.S_IWUSR)
 
-        # `--` keeps the destination from being reinterpreted as a flag.
+        # `--`: the destination cannot be read as an option.
         argv = ["scp", *_scp_opts(conn, key_path, known_hosts_path),
                 "--", local_path, f"{conn.hostname}:{remote_path}"]
 
@@ -228,7 +224,7 @@ def scp_to_remote(conn: HostConn, local_path: str, remote_path: str,
             if not _have("sshpass"):
                 raise AuditorBootstrapError(
                     "password auth requested but sshpass is not installed")
-            env["SSHPASS"] = conn.password       # env, never argv
+            env["SSHPASS"] = conn.password  # never on the command line
             argv = ["sshpass", "-e", *argv]
 
         try:
@@ -274,7 +270,7 @@ def _probe_system_auditor(conn: HostConn, privilege_prefix: str,
         ("sbin", f'PATH="{_PROBE_PATH}" command -v {_EXE} 2>/dev/null || true'),
     ]
     if privilege_prefix.strip():
-        # `command` is a shell builtin, so sudo needs a shell to run it.
+        # `command` is a shell builtin: sudo needs a shell.
         probes.append(
             ("privileged",
              f"{privilege_prefix}sh -c 'PATH=\"{_PROBE_PATH}\" command -v {_EXE}' "
@@ -284,7 +280,7 @@ def _probe_system_auditor(conn: HostConn, privilege_prefix: str,
         try:
             res = ssh_exec(conn, cmd, timeout=timeout)
         except SSHExecError:
-            # A failed probe means no SSH session at all, not an auditor-availability result.
+            # No SSH session at all.
             raise
         found = (res.stdout or "").strip().splitlines()
         found = [ln.strip() for ln in found if ln.strip().startswith("/")]
@@ -296,7 +292,7 @@ def _probe_system_auditor(conn: HostConn, privilege_prefix: str,
 
 def ensure_auditor(conn: HostConn, privilege_prefix: str,
                  timeout: int = 120) -> tuple[str, bool]:
-    """Make the auditor runnable on `conn`; returns (auditor_cmd, ephemeral). When ephemeral, caller MUST cleanup_auditor(). privilege_prefix must match the audit's."""
+    """(command, ephemeral). When ephemeral, the caller must call cleanup_auditor()."""
     privilege_prefix = privilege_prefix or ""
 
     existing = _probe_system_auditor(conn, privilege_prefix, timeout=min(timeout, 30))
@@ -310,7 +306,7 @@ def ensure_auditor(conn: HostConn, privilege_prefix: str,
     wrapper = f"{workdir}/narvy-audit"
     auditor_script = f"{workdir}/{_TREE}/{_EXE}"
 
-    # umask 077 keeps other local users from tampering with a tree we execute.
+    # umask 077: other local users cannot change a tree we run.
     try:
         res = ssh_exec(conn, f"umask 077; mkdir -p {workdir} && echo NARVY_MKDIR_OK",
                        timeout=timeout)
@@ -324,7 +320,7 @@ def ensure_auditor(conn: HostConn, privilege_prefix: str,
     try:
         scp_to_remote(conn, tarball, remote_tar, timeout=timeout)
 
-        # Written via `printf`, so \\n are literal backslash-n that printf turns into newlines.
+        # printf turns these escapes into newlines.
         wrapper_body = (
             f"#!/bin/sh\\n"
             f"# Narvy ephemeral host auditor wrapper - removed after the audit.\\n"
@@ -347,7 +343,7 @@ def ensure_auditor(conn: HostConn, privilege_prefix: str,
                 f"remote extraction failed (rc={res.returncode}): "
                 f"{_scrub(res.stderr)[:200]}")
 
-        # Chown the tree to root before a privileged run (root executing a user-writable tree is a TOCTOU).
+        # Root must not run a tree a user can write to.
         if privilege_prefix.strip():
             try:
                 res = ssh_exec(conn, f"{privilege_prefix}chown -R 0:0 {workdir} "
@@ -361,7 +357,6 @@ def ensure_auditor(conn: HostConn, privilege_prefix: str,
                     f"could not root-own the host auditor tree for the privileged "
                     f"audit (rc={res.returncode}): {_scrub(res.stderr)[:160]}")
 
-        # Probe through the wrapper so the cd-into-untarred-dir requirement is exercised.
         try:
             res = ssh_exec(conn, f"{privilege_prefix}{wrapper} --version",
                            timeout=60)
@@ -383,7 +378,7 @@ def ensure_auditor(conn: HostConn, privilege_prefix: str,
 
 
 def cleanup_auditor(conn: HostConn, workdir: str) -> None:
-    """Best-effort `rm -rf` of an uploaded tree; refuses any path outside /tmp/narvy_auditor_<hex16>. Never raises."""
+    """Refuses any other path. Never raises."""
     if not workdir or not _WORKDIR_RE.match(workdir):
         logger.error(
             "auditor_bootstrap: refusing to rm -rf a non-Narvy path")
@@ -394,7 +389,7 @@ def cleanup_auditor(conn: HostConn, workdir: str) -> None:
                              f"echo NARVY_CLEAN_OK", timeout=60)
         if "NARVY_STILL_THERE" not in (res.stdout or ""):
             return
-        # An auditor run under sudo may have left root-owned files behind.
+        # sudo may have left root-owned files.
         ssh_exec(conn, f"sudo -n rm -rf {workdir} 2>/dev/null || true",
                  timeout=60)
     except SSHExecError:

@@ -1,4 +1,4 @@
-"""1.3.14: APK library at a vulnerable version is Low and listed; upload help."""
+"""APK library at a vulnerable version is Low and listed; upload help."""
 from __future__ import annotations
 
 import argparse
@@ -44,19 +44,15 @@ def _gate(findings, fail_on, monkeypatch):
     return None, buf.getvalue()
 
 
-@pytest.mark.parametrize("fail_on", ["critical", "high", "medium", "low", "any"])
-def test_fail_on_gates_a_lowered_critical_library_at_critical(monkeypatch, fail_on):
-    f = _finding("CRITICAL")
+@pytest.mark.parametrize("severity", ["CRITICAL", "MEDIUM"])
+def test_fail_on_reads_the_severity_shown_for_a_library(monkeypatch, severity):
+    f = _finding(severity)
     assert f["severity"] == "LOW"
-    code, out = _gate([f], fail_on, monkeypatch)
-    assert code == cli_main.EXIT_FAIL_ON
-    assert "1 critical" in out
-
-
-def test_fail_on_gates_a_lowered_medium_library_at_medium(monkeypatch):
-    f = _finding("MEDIUM")
-    assert _gate([f], "high", monkeypatch)[0] is None
-    assert _gate([f], "medium", monkeypatch)[0] == cli_main.EXIT_FAIL_ON
+    for fail_on in ("critical", "high", "medium"):
+        assert _gate([f], fail_on, monkeypatch)[0] is None
+    for fail_on in ("low", "any"):
+        code, out = _gate([f], fail_on, monkeypatch)
+        assert code == cli_main.EXIT_FAIL_ON and "1 low" in out
 
 
 def test_fail_on_other_lowered_findings_use_the_shown_severity(monkeypatch):
@@ -73,7 +69,7 @@ def test_low_advisory_is_unchanged():
 
 def test_scan_keeps_every_vulnerable_library(monkeypatch, tmp_path):
     deps = [android_deps._Dep("com.example", f"lib{i}", "1.0.0", "pom.properties") for i in range(3)]
-    monkeypatch.setattr(android_deps, "extract_dependencies", lambda _p: deps)
+    monkeypatch.setattr(android_deps, "extract_dependencies", lambda _p, _unchecked=None: deps)
 
     class _Client:
         def has_any_vuln_batch(self, pairs, ecosystem):

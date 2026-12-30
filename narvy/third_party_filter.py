@@ -1,4 +1,4 @@
-"""Tell app code from third-party SDK code by package name."""
+"""Tell app code from third-party code by package name."""
 from __future__ import annotations
 
 import os
@@ -7,7 +7,6 @@ from typing import Optional
 
 from .scope_config import ScopeConfig, segment_prefix_match
 
-# the decompiler's manifest output path depends on the input container type.
 _MANIFEST_RELATIVE_PATHS = (
     os.path.join("resources", "AndroidManifest.xml"),           # plain .apk
     os.path.join("resources", "base", "manifest", "AndroidManifest.xml"),  # .aab
@@ -45,7 +44,7 @@ _COMPONENT_TAG_RE = re.compile(
     re.DOTALL,
 )
 
-# Too generic to trust as a one-segment namespace root, so 2 segments are used.
+# Too generic alone: use two segments.
 _GENERIC_TLD_SEGMENTS = {"com", "org", "io", "net", "edu", "gov", "co"}
 
 
@@ -58,9 +57,7 @@ def _root_is_known_third_party(candidate: str) -> bool:
     return False
 
 
-# A Java/Kotlin class name, absolute ("com.x.Foo") or relative (".Foo").
-# A build placeholder such as "${applicationName}" (Flutter's manifest) or a
-# resource reference ("@string/x") is no package and is skipped.
+# Skips placeholders such as "${applicationName}" and "@string/x".
 _CLASS_NAME_RE = re.compile(r'^\.?[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*$')
 
 
@@ -88,7 +85,6 @@ def extract_component_package_roots(manifest_content: str, root_pkg: Optional[st
 
 
 def get_own_package_roots(decompiled_root: str) -> set[str]:
-    """The manifest's applicationId plus the root of every declared component."""
     roots: set[str] = set()
     root_pkg = detect_own_package(decompiled_root)
     if root_pkg:
@@ -107,7 +103,6 @@ def get_own_package_roots(decompiled_root: str) -> set[str]:
     return roots
 
 
-# Anchors for a file's package path: the decompiler uses 'sources/', Gradle 'src/<variant>/java|kotlin/'.
 DECOMP_SOURCE_MARKERS = (r"sources/",)
 GRADLE_SOURCE_MARKERS = (r"src/[^/]+/java/", r"src/[^/]+/kotlin/")
 
@@ -122,7 +117,6 @@ def _rightmost_marker_match(fp: str, markers) -> Optional["re.Match"]:
 
 
 def is_own_package_path(file_path: str, own_roots, markers=DECOMP_SOURCE_MARKERS) -> bool:
-    """True if this source file lives under any of own_roots (a string or set)."""
     if isinstance(own_roots, str):
         own_roots = {own_roots}
     fp = file_path.replace("\\", "/").lower()
@@ -134,7 +128,6 @@ def is_own_package_path(file_path: str, own_roots, markers=DECOMP_SOURCE_MARKERS
     return False
 
 
-# Dotted form, matched against the path with '/' as the separator.
 THIRD_PARTY_PREFIXES = (
     "org.bouncycastle.", "org.spongycastle.", "com.google.crypto.tink.", "org.conscrypt.",
     "org.acra.", "io.sentry.", "com.bugsnag.", "com.crashlytics.", "io.fabric.",
@@ -142,7 +135,6 @@ THIRD_PARTY_PREFIXES = (
     "com.google.android.", "com.google.firebase.", "com.google.gson.",
     "com.google.protobuf.", "com.google.common.", "com.google.api.", "com.google.auth.",
     "com.google.maps.",
-    # An own applicationId under com.android is added by the manifest read, not this denylist.
     "com.android.",
     "com.huawei.",
     "androidx.", "android.support.", "android.arch.",
@@ -166,7 +158,7 @@ _THIRD_PARTY_SLASHED = tuple(p.replace(".", "/") for p in THIRD_PARTY_PREFIXES)
 
 
 def is_third_party_path(file_path: str, markers=DECOMP_SOURCE_MARKERS) -> bool:
-    """True if this file lives under a known third-party SDK namespace (marker stripped first so a 'kotlin' source-root doesn't collide with the 'kotlin.' prefix)."""
+    """The source root is removed first, so its 'kotlin' folder is not the 'kotlin.' prefix."""
     fp = file_path.replace("\\", "/").lower()
     for marker in markers:
         m = re.search(marker, fp)
@@ -180,7 +172,7 @@ def is_third_party_path(file_path: str, markers=DECOMP_SOURCE_MARKERS) -> bool:
 
 
 def _file_package_path(file_path: str, markers=DECOMP_SOURCE_MARKERS) -> Optional[str]:
-    """The file's full dotted package path, or None if it matches no marker."""
+    """Dotted, or None."""
     fp = file_path.replace("\\", "/").lower()
     m = _rightmost_marker_match(fp, markers)
     if m is None:
@@ -192,7 +184,7 @@ def _file_package_path(file_path: str, markers=DECOMP_SOURCE_MARKERS) -> Optiona
 
 
 def check_android_override(file_path: str, config: Optional[ScopeConfig], markers=DECOMP_SOURCE_MARKERS) -> Optional[str]:
-    """Return 'own', 'vendor', or None for this file, per .narvy-scope.yml."""
+    """'own', 'vendor' or None."""
     if not config:
         return None
     pkg_path = _file_package_path(file_path, markers=markers)
@@ -207,7 +199,7 @@ def check_android_override(file_path: str, config: Optional[ScopeConfig], marker
 
 def resolve_file_scope(file_path: str, own_roots, override_config: Optional[ScopeConfig] = None,
                         markers=DECOMP_SOURCE_MARKERS) -> bool:
-    """True to scan as first-party, False to skip as third-party. A .narvy-scope.yml entry wins over own_roots and the denylist; pass GRADLE_SOURCE_MARKERS for a Gradle checkout."""
+    """.narvy-scope.yml wins over everything else."""
     override = check_android_override(file_path, override_config, markers=markers)
     if override == "own":
         return True

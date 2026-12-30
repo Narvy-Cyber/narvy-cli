@@ -1,12 +1,8 @@
-"""Honest secret wording + masking in every CLI output (parity with the hosted engine).
-
-Fake secrets are built by concatenation so secret scanners never flag this file.
-"""
+"""Honest secret wording + masking in every CLI output."""
 from __future__ import annotations
 
 import argparse
 import copy
-import hashlib
 import io
 import json
 import logging
@@ -31,36 +27,6 @@ PEM_BODY = "MIIEowIBAAKCAQEA7Qz" + "Xp3VbN8kL2mR5tY9wC1dF4gH6jK0lP3sA7eU2iO5qT8x
 CFG_PW = "Hunter" + "2Bravo" + "Xq77"
 RAWS = [AWS_ID, STRIPE_SK, AIZA_CLIENT, AIZA_SERVER, PEM_BODY, CFG_PW]
 
-# The hosted engine's module this CLI copies, versioned here so the identity
-# test never depends on a checkout of the hosted repo.
-# NARVY_HOSTED_ENGINE_DIR points the test at a hosted checkout instead.
-_PINNED_HOSTED = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "hosted_engine",
-                              "secret_presentation.py")
-SAAS_MAIN = (os.path.join(os.environ["NARVY_HOSTED_ENGINE_DIR"], "src", "sast_shared", "secret_presentation.py")
-             if os.environ.get("NARVY_HOSTED_ENGINE_DIR") else _PINNED_HOSTED)
-PINNED_HOSTED_SHA256 = "c8a80d6c2af9665b2ff1831c0ea240eafaddfa22f8fdbd800f1c517de5efe051"
-
-
-def _sha(path):
-    with open(path, "rb") as fh:
-        return hashlib.sha256(fh.read()).hexdigest()
-
-
-def test_pinned_hosted_reference_is_the_merged_file():
-    assert _sha(_PINNED_HOSTED) == PINNED_HOSTED_SHA256
-
-
-def test_module_is_byte_identical_to_the_hosted_engine_copy():
-    saas = SAAS_MAIN if os.path.isfile(SAAS_MAIN) else None
-    if saas is None:
-        pytest.skip("hosted engine checkout not present on this machine")
-    cli = os.path.join(os.path.dirname(sp.__file__), "secret_presentation.py")
-    assert _sha(cli) == _sha(saas), f"narvy/secret_presentation.py drifted from {saas}"
-
-
-# ---------------------------------------------------------------------------
-# Fixture: files on disk + findings in the exact shape the CLI engines produce
-# ---------------------------------------------------------------------------
 
 def _write_fixture(root):
     files = {
@@ -84,7 +50,6 @@ def _write_fixture(root):
         p.write_text(txt)
 
 
-# One shared details dict per rule, as rule_engine / engine packs share it.
 _RULE_DETAILS = {
     "aws-access-key-id": {"description": "AWS Access Key ID detected (AKIA/ASIA 16-char format).",
                           "recommendation": "Rotate the key.", "cwe": "CWE-798", "masvs": ""},
@@ -128,10 +93,6 @@ def _by(findings, rule_id, path):
     return next(f for f in findings if f["rule_id"] == rule_id and f["file_path"] == path)
 
 
-# ---------------------------------------------------------------------------
-# present_cli_findings itself
-# ---------------------------------------------------------------------------
-
 def test_present_rewords_masks_and_demotes_public_client_key(tmp_path):
     _write_fixture(tmp_path)
     shared_before = copy.deepcopy(_RULE_DETAILS)
@@ -172,7 +133,7 @@ def test_present_rewords_masks_and_demotes_public_client_key(tmp_path):
     assert _RULE_DETAILS == shared_before, "shared rule details were mutated"
 
 
-def test_fingerprint_basis_matches_what_the_server_hashed_before_masking(tmp_path):
+def test_fingerprint_basis_is_taken_before_masking(tmp_path):
     _write_fixture(tmp_path)
     fs = _findings()
     clear = copy.deepcopy(fs)
@@ -180,9 +141,8 @@ def test_fingerprint_basis_matches_what_the_server_hashed_before_masking(tmp_pat
     for before, after in zip(clear, fs):
         if not after.get("secret_presentation"):
             continue
-        # cli_ingest.normalize_finding lifts details.description; the CLI ships no snippet.
-        server_view = dict(before, description=before["details"]["description"])
-        assert after["fingerprint_mask_basis"] == sp.fingerprint_basis_of(server_view)
+        clear_view = dict(before, description=before["details"]["description"])
+        assert after["fingerprint_mask_basis"] == sp.fingerprint_basis_of(clear_view)
         assert after["fingerprint_mask_basis"]["sink"] is None
 
 
@@ -196,7 +156,6 @@ def test_presentation_is_idempotent(tmp_path):
 
 
 def test_android_binary_context_makes_google_key_a_public_client_key(tmp_path):
-    """In an APK every string ships to the device: same call as the hosted engine."""
     src = tmp_path / "sources" / "com" / "x"
     src.mkdir(parents=True)
     (src / "Config.java").write_text(f'String K = "{AIZA_SERVER}";\n')
@@ -207,7 +166,7 @@ def test_android_binary_context_makes_google_key_a_public_client_key(tmp_path):
 
 
 def test_name_only_severity_grading_is_kept(tmp_path):
-    """secret_value_grade decided HIGH/MEDIUM before; presentation must not change it."""
+    """secret_value_grade decides HIGH or MEDIUM; presentation must not change it."""
     _write_fixture(tmp_path)
     f = _f("hardcoded-credential-assignment", "config.py", 1, "MEDIUM")
     f["details"] = dict(f["details"], severity_basis="variable name only")
@@ -225,10 +184,6 @@ def test_masks_even_when_wording_fails(monkeypatch):
     secret_output.present_cli_findings([f])
     _assert_no_raw(json.dumps(f))
 
-
-# ---------------------------------------------------------------------------
-# Through cmd_scan: terminal, JSON, SARIF, upload payload
-# ---------------------------------------------------------------------------
 
 def _capture_console(monkeypatch):
     buf = io.StringIO()
@@ -252,7 +207,7 @@ def fake_web_scan(tmp_path, monkeypatch):
                         lambda p: (_findings(), [], {}))
     monkeypatch.setattr(cli_main.app_inventory, "one_app_plan", lambda *a, **k: {})
     monkeypatch.setattr(cli_main, "_uncovered_surface_notes", lambda *a, **k: [])
-    monkeypatch.setattr(cli_main.web_source_analyzer, "detect_premium_frameworks", lambda p: {})
+    monkeypatch.setattr(cli_main.web_source_analyzer, "detect_online_checks", lambda p: {})
     return tmp_path
 
 
@@ -331,10 +286,6 @@ def test_sarif_generator_untouched_for_non_secret_findings():
     res = generate_sarif_report([f], [])["runs"][0]["results"][0]
     assert res["message"]["text"] == "d" and "secret_tested" not in res["properties"]
 
-
-# ---------------------------------------------------------------------------
-# web-scan and logs
-# ---------------------------------------------------------------------------
 
 def test_web_scan_findings_masked_and_client_key_public():
     f = {"source": "web engine", "template_id": "google-api-key-exposure", "title": "Exposed Google API key",

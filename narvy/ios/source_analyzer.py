@@ -1,4 +1,4 @@
-"""iOS source (Swift/ObjC) SAST. Entry point: analyze_source()."""
+"""iOS source (Swift, Objective-C) checks."""
 from __future__ import annotations
 
 import json
@@ -27,12 +27,10 @@ SWIFT_ENGINE_RULES_PATH = os.path.join(_HERE, "..", "rules", "ios_swift.yml")
 _OBJC_EXTENSIONS = (".m", ".mm", ".h")
 _SWIFT_EXTENSION = ".swift"
 
-# Skips the npm tree a React Native project keeps beside its Xcode project.
 _EXTRA_SKIP_DIR_NAMES = frozenset({"node_modules", ".git"})
 
-# Suffix match: Xcode names test folders <TargetName>Tests / <TargetName>UITests.
+# Xcode names them <Target>Tests and <Target>UITests.
 _TEST_DIR_SUFFIXES = ("Tests", "UITests")
-
 
 
 def _is_test_dir_name(name: str) -> bool:
@@ -49,7 +47,6 @@ def _is_skipped_path(rel_path: str) -> bool:
 
 
 def _detect_react_native(source_dir: str) -> bool:
-    """Structural signal that this is (at least partly) a React Native app."""
     if os.path.isdir(os.path.join(source_dir, "node_modules", "react-native")):
         return True
     for fname in ("Podfile", "Podfile.lock"):
@@ -66,7 +63,7 @@ def _detect_react_native(source_dir: str) -> bool:
 
 
 def _collect_source_files(source_dir: str) -> Tuple[List[str], List[str], int]:
-    """Return (swift_files, objc_files, skipped_third_party_count)."""
+    """(swift_files, objc_files, skipped_count)."""
     swift_files: List[str] = []
     objc_files: List[str] = []
     skipped = 0
@@ -91,7 +88,6 @@ def _collect_source_files(source_dir: str) -> Tuple[List[str], List[str], int]:
 
 
 def _load_swift_engine_rule_defs() -> List[Dict[str, Any]]:
-    """Synthesize a rule-def dict per rule id in ios_swift.yml, for SARIF."""
     try:
         with open(SWIFT_ENGINE_RULES_PATH, "r") as f:
             data = yaml.safe_load(f)
@@ -118,7 +114,6 @@ def _load_swift_engine_rule_defs() -> List[Dict[str, Any]]:
 
 def _run_swift_engine(source_dir: str,
                        timeout: Optional[int] = None) -> Optional[List[Dict[str, Any]]]:
-    """Run the code engine with ios_swift.yml over source_dir."""
     if not code_engine.is_available():
         code_engine._record_run('unavailable')
         return None
@@ -127,7 +122,7 @@ def _run_swift_engine(source_dir: str,
     if timeout is None:
         timeout = code_engine.compute_engine_timeout(source_dir)
 
-    # --exclude args must be BARE names: a '/' anchors the pattern to the scan root.
+    # Bare names only: a '/' anchors the pattern to the scan root.
     exclude_args: List[str] = []
     for name in sorted(IOS_VENDOR_DIR_NAMES | _EXTRA_SKIP_DIR_NAMES):
         exclude_args += ["--exclude", name]
@@ -141,8 +136,6 @@ def _run_swift_engine(source_dir: str,
          "--timeout", "60"]
         + code_engine.resource_args(code_engine.engine_jobs())
         + exclude_args
-        # A SwiftPM target subfolder named test/ or vendor/ (no C files) is
-        # not dropped by the engine's default ignore list (production_source).
         + production_source.default_ignore_args(code_engine.engine_bin(), source_dir)
     )
     try:
@@ -174,7 +167,6 @@ def _run_swift_engine(source_dir: str,
 
     code_engine._record_run('ok', timeout_s=timeout, file_count=file_count)
 
-    # Per-file (content, comment-mask) cache: read each file at most once.
     file_cache: Dict[str, Tuple[str, Optional[List[bool]]]] = {}
 
     def _get_file(abs_path: str) -> Tuple[str, Optional[List[bool]]]:
@@ -197,14 +189,13 @@ def _run_swift_engine(source_dir: str,
         rel_path = os.path.relpath(abs_path, source_dir)
         extra = r.get("extra", {})
         meta = extra.get("metadata", {})
-        # Engine prefixes local-config ids with a dotted namespace; ours have no dots.
+        # The engine prefixes rule ids with the config path.
         check_id = r.get("check_id", "narvy-code-finding").rsplit(".", 1)[-1]
         line_no = r.get("start", {}).get("line", 1)
         col_no = r.get("start", {}).get("col", 1)
 
         content, mask = _get_file(abs_path)
 
-        # Drop regex-rule hits that sit inside a comment (AST rules never do).
         if mask is not None and comment_filter.line_col_in_comment(
             content, line_no, col_no, mask
         ):
@@ -213,7 +204,6 @@ def _run_swift_engine(source_dir: str,
         severity = code_engine.map_severity(extra.get("severity"))
         message = extra.get("message", "")
 
-        # Downgrade trust-all-certs when guarded by a per-request opt-in flag.
         if check_id == "ios-swift-trust-all-certs" and content:
             flag = trust_all_context.opt_in_trust_flag(content, line_no)
             if flag:
@@ -241,13 +231,11 @@ def _run_swift_engine(source_dir: str,
             },
             "engine": "narvy-code",
         })
-    # A secret-NAMED property only stays CRITICAL when its value is evidence.
     return secret_value_grade.regrade_findings_from_files(
         findings, source_dir, code_engine._line_reader(source_dir))
 
 
 def analyze_source(source_dir: str) -> Dict[str, Any]:
-    """Scan a checked-out Swift/ObjC repo (read-only); returns the findings dict."""
     if not source_dir or not os.path.isdir(source_dir):
         return {
             "ok": False,

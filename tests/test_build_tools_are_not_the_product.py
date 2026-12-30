@@ -1,7 +1,4 @@
-"""1.3.15, review follow-ups: build and CI tooling is not unanalysed product
-code. A CocoaPods / fastlane Gemfile with Ruby scripts in ci_scripts/, a
-tooling pyproject.toml, a root package.json holding only config files, a C
-stub or a C test fixture made a fully analysed scan report "partial"."""
+"""Build and CI tooling is not unanalysed product code."""
 from __future__ import annotations
 
 import os
@@ -41,8 +38,6 @@ def _notes(root):
     plan = app_inventory.one_app_plan(root, mode)
     return cli_main._uncovered_surface_notes(root, mode, app_plan=plan)
 
-
-# 1. Ruby / Python tooling ---------------------------------------------------
 
 def test_cocoapods_fastlane_gemfile_with_ci_scripts_is_not_product(tmp_path):
     root = str(tmp_path)
@@ -102,8 +97,6 @@ def test_product_python_is_still_named(tmp_path):
     assert any(n.startswith("Python code in sdk/") for n in _notes(root))
 
 
-# 2. the folder named is the folder holding the code ------------------------
-
 def test_label_names_the_code_folder_not_the_root(tmp_path):
     root = str(tmp_path)
     _android(root)
@@ -113,8 +106,6 @@ def test_label_names_the_code_folder_not_the_root(tmp_path):
     assert notes and notes[0].startswith("Rust code in core/ "), notes
     assert "repository root" not in notes[0]
 
-
-# 3. C/C++ -------------------------------------------------------------------
 
 @pytest.mark.parametrize("rel,body", [
     ("app/src/test/resources/sample.c", _C_BODY),
@@ -147,8 +138,6 @@ def test_c_walk_is_bounded(tmp_path, monkeypatch):
     assert not any(n.startswith("C/C++") for n in _notes(root))
 
 
-# 4. root package.json with config files only / a docs site -------------------
-
 def test_root_package_json_with_config_files_only_is_not_js_code(tmp_path):
     root = str(tmp_path)
     _android(root)
@@ -171,8 +160,6 @@ def test_root_package_json_with_real_js_keeps_its_note(tmp_path):
     assert any(n.startswith("JavaScript/TypeScript code (a root package.json") for n in notes), notes
 
 
-# 5. non-product folders -----------------------------------------------------
-
 def test_test_fixtures_is_not_product():
     assert app_inventory.NON_PRODUCT_DIR_RE.match("test-fixtures")
     assert app_inventory.NON_PRODUCT_DIR_RE.match("test_fixtures")
@@ -188,8 +175,6 @@ def test_desktop_and_windows_code_is_not_part_of_a_mobile_scan(tmp_path):
     _write(root, "windows/runner/main.cpp", _C_BODY)
     assert _notes(root) == []
 
-
-# 6. Dart under plugins/ or platforms/ ----------------------------------------
 
 def _flutter(root, rel):
     j = lambda p: os.path.join(rel, p)  # noqa: E731

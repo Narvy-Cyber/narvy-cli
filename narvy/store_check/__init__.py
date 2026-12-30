@@ -1,2 +1,2 @@
-"""narvy-store-check: deterministic App Store / Google Play readiness checks."""
+"""App Store and Google Play readiness checks."""
 __version__ = "0.3.0"

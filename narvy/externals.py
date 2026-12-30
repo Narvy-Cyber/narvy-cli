@@ -1,17 +1,16 @@
-"""Names, addresses and pins fixed by external components."""
+"""Names, addresses and versions of external components."""
 
 from __future__ import annotations
 
 import os
 
-# Code engine.
 ENGINE_EXE = "semgrep"
 ENGINE_EXE_WIN = "semgrep.exe"
 ENGINE_ENV = {"SEMGREP_ENABLE_VERSION_CHECK": "0", "SEMGREP_SEND_METRICS": "off"}
 
 
 def engine_state_env(state_dir: str) -> dict:
-    """Settings and version cache under `state_dir`; the debug log (it quotes scanned code) is discarded."""
+    """The debug log quotes scanned code: discard it."""
     return {
         "SEMGREP_SETTINGS_FILE": os.path.join(state_dir, "settings.yml"),
         "SEMGREP_VERSION_CACHE_PATH": os.path.join(state_dir, "version"),
@@ -22,7 +21,6 @@ def engine_state_env(state_dir: str) -> dict:
 ENGINE_IGNORE_FILE = ".semgrepignore"
 ENGINE_NO_IGNORE_FILES_FLAG = "--x-ignore-semgrepignore-files"
 
-# Decompiler.
 DECOMPILER_VERSION = "1.5.0"
 DECOMPILER_URL = ("https://github.com/skylot/jadx/releases/download/"
                   f"v{DECOMPILER_VERSION}/jadx-{DECOMPILER_VERSION}.zip")
@@ -37,7 +35,6 @@ DECOMPILER_INSTALL_CHECK = {
     "bin/jadx.bat": "91fd0bfd3e1cb2fb38d5339154cbe7816814a01ea7f4290633829afb595495d4",
 }
 
-# Java runtime for the decompiler.
 JRE_RELEASE = "jdk-17.0.21.1+2"
 JRE_FILE_VERSION = "17.0.21.1_2"
 JRE_HOST = "github.com/adoptium/temurin17-binaries"
@@ -48,22 +45,17 @@ def jre_url(os_name: str, arch: str, ext: str) -> str:
     return f"https://{JRE_HOST}/releases/download/{JRE_RELEASE.replace('+', '%2B')}/{fname}"
 
 
-# Web engine.
 WEB_ENGINE_VERSION = "3.5.1"
 WEB_ENGINE_EXE = "nuclei"
 WEB_ENGINE_EXE_WIN = "nuclei.exe"
 WEB_TEMPLATES_ENV = "NUCLEI_TEMPLATES_DIR"
 WEB_TEMPLATES_DIRS = ("~/nuclei-templates", "~/.local/nuclei-templates")
 WEB_ENGINE_CONFIG_ENV = "NUCLEI_CONFIG_DIR"
-# Without it, every scan asks the vendor for the latest engine and template versions.
+# Without it, every scan contacts the vendor.
 WEB_ENGINE_NO_UPDATE_CHECK_FLAG = "-disable-update-check"
-# Templates dir of a run.
 WEB_ENGINE_TEMPLATES_DIR_FLAG = "-update-template-dir"
-# The engine's own template install asks the vendor's version server first; Narvy downloads
-# the templates release from GitHub itself instead.
 WEB_TEMPLATES_REPO = "projectdiscovery/nuclei-templates"
 WEB_TEMPLATES_LATEST_URL = f"https://api.github.com/repos/{WEB_TEMPLATES_REPO}/releases/latest"
-# Default ignore list the engine reads from its config folder.
 WEB_ENGINE_IGNORE_FILE = ".nuclei-ignore"
 
 
@@ -71,10 +63,9 @@ def web_templates_tarball_url(tag: str) -> str:
     return f"https://codeload.github.com/{WEB_TEMPLATES_REPO}/tar.gz/refs/tags/{tag}"
 
 
-# Records the installed templates version: left behind with an empty folder, it makes the
-# engine skip the install.
+# With an empty folder, this file makes the engine skip the install.
 WEB_ENGINE_TEMPLATES_CONFIG = ".templates-config.json"
-# asset -> (zip sha256, zip size, sha256 of the binary inside)
+# asset -> (zip sha256, zip size, binary sha256)
 WEB_ENGINE_PINS = {
     "nuclei_3.5.1_linux_amd64.zip": ("556826f03583ac7c7c319240cfb9e4e90ab2461049d23ca954444f11ba16c1fb", 39545868,
                                      "2945404ff6e9c65c169d609c9b68e71dce8c74386dc2c3b7059518714d844c18"),
@@ -103,7 +94,6 @@ def web_engine_url(asset: str) -> str:
     return f"https://github.com/projectdiscovery/nuclei/releases/download/v{WEB_ENGINE_VERSION}/{asset}"
 
 
-# Host auditor.
 AUDITOR_VERSION = "3.1.7"
 AUDITOR_SHA256 = "b5314a07fd85fa3ffc7da57b508f0108ec3280d84e4af823f805d95cbbc2428c"
 AUDITOR_HOST = "downloads.cisofy.com"
@@ -114,7 +104,6 @@ AUDITOR_TREE = "lynis"
 AUDITOR_VERSION_KEY = "lynis_version"
 AUDITOR_SELF_TEST_ID = "LYNIS"
 
-# Objective-C metadata reader (optional extra).
 OBJC_READER = "icdump"
 OBJC_READER_SCRIPT = (
     "import sys, json, icdump\n"

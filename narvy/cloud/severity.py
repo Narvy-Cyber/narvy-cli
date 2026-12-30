@@ -1,14 +1,4 @@
-"""The severity of a cloud finding.
-
-One rule for every output (terminal, JSON, SARIF, upload): a finding
-states the severity of its check in the rule table (narvy/cloud/rule_severity.py,
-keyed by stable rule id, exact-title aliases for old reports), else the
-severity its report gives it. A finding neither gives is "undetermined"; no
-surface guesses one from its text or its service.
-
-The cloud results page reads ``cloud_findings(report)`` and counts that list,
-so its tiles count exactly the findings it lists.
-"""
+"""Severity of a cloud finding: the rule table's, else the report's, else "undetermined"."""
 
 from __future__ import annotations
 
@@ -16,23 +6,21 @@ from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 SEVERITIES = ("critical", "high", "medium", "low", "info")
 UNDETERMINED = "undetermined"
-# Title-case form the unified finding schema uses ("Critical", ...).
 UNDETERMINED_TITLE = "Undetermined"
 
 _ALIASES = {
     "informational": "info", "information": "info",
-    # Some reports carry French level names.
+    # French level names.
     "critique": "critical", "eleve": "high", "élevé": "high",
     "moyen": "medium", "faible": "low",
 }
 
-# Report keys that are metadata / appendix, never finding lists.
+# Report keys that hold no findings.
 NON_FINDING_KEYS = frozenset({
     'summary', 'severity_summary', 'total_findings', 'passed_checks',
     'passing_checks', 'general_recommendations', '_general_recommendations',
     'timestamp', 'error', 'metadata', 'scan_info', 'denied_apis',
     'scan_incomplete', 'scan_incomplete_reason',
-    # GCP: the denied API URLs below the incomplete threshold (strings).
     'permission_warnings', 'permission_warning_message',
 })
 
@@ -44,9 +32,6 @@ def _stated_severity(item: Dict[str, Any]) -> Optional[str]:
 
 
 def report_severity(item: Any, category: Any = None) -> str:
-    """Lowercase severity of ``item`` (a raw report item of ``category``):
-    the rule table's for its check (rule_severity.resolve_severity),
-    else the one its report gives, else "undetermined"."""
     if not isinstance(item, dict):
         return UNDETERMINED
     from .rule_severity import resolve_severity, rule_id_for
@@ -55,14 +40,11 @@ def report_severity(item: Any, category: Any = None) -> str:
 
 
 def report_severity_title(item: Any, category: Any = None) -> str:
-    """Same rule, title-case ("High", "Undetermined") for the unified schema."""
     return report_severity(item, category).capitalize()
 
 
 def iter_finding_lists(report: Any) -> Iterator[Tuple[str, List[Any]]]:
-    """(category key, non-empty item list) for every finding list of a raw
-    cloud report: top-level lists and one level of nesting
-    (GCP ``vulnerabilities -> service -> [...]``), metadata keys skipped."""
+    """(category, items) for every non-empty finding list."""
     if not isinstance(report, dict):
         return
     for category, items in report.items():
@@ -80,7 +62,6 @@ def iter_finding_lists(report: Any) -> Iterator[Tuple[str, List[Any]]]:
 
 
 def normalize_cloud_finding(cat: str, item: Any) -> Dict[str, Any]:
-    """One raw report item in the shape the cloud results template reads."""
     if not isinstance(item, dict):
         return {'severity': UNDETERMINED, 'title': str(item), 'service': cat}
     resource = (item.get('UserName') or item.get('GroupName') or item.get('GroupId')
@@ -102,13 +83,11 @@ def normalize_cloud_finding(cat: str, item: Any) -> Dict[str, Any]:
 
 
 def cloud_findings_by_category(report: Any) -> Dict[str, List[Dict[str, Any]]]:
-    """{category: [normalized finding, ...]} in report order."""
     return {cat: [normalize_cloud_finding(cat, it) for it in items]
             for cat, items in iter_finding_lists(report)}
 
 
 def cloud_findings(report: Any) -> List[Dict[str, Any]]:
-    """The flat list of findings the cloud results page lists."""
     out: List[Dict[str, Any]] = []
     for norm in cloud_findings_by_category(report).values():
         out.extend(norm)
@@ -116,8 +95,6 @@ def cloud_findings(report: Any) -> List[Dict[str, Any]]:
 
 
 def severity_counts(findings: Any) -> Dict[str, int]:
-    """{critical, high, medium, low, info, undetermined, total} of EXACTLY
-    the given normalized findings."""
     counts = {s: 0 for s in SEVERITIES + (UNDETERMINED,)}
     n = 0
     for f in findings or []:
@@ -130,5 +107,4 @@ def severity_counts(findings: Any) -> Dict[str, int]:
 
 
 def report_counts(report: Any) -> Dict[str, int]:
-    """Severity counts of the list a report's results page shows."""
     return severity_counts(cloud_findings(report))

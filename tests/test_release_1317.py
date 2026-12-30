@@ -1,11 +1,4 @@
-"""1.3.17: web-scan stays on the scheme, host and port it was given; the templates come from
-GitHub only; the loopback refusal says how to allow a target you own; the text report names
-the missing header.
-
-1.3.16 ran templates whose paths read "{{BaseURL}}:4040/jobs/" or "{{BaseURL}}:80/...": the
-engine sent those to other ports of the scanned host. Its template install also asked the
-engine vendor's version server for the latest release.
-"""
+"""web-scan stays on the scheme, host and port it was given."""
 from __future__ import annotations
 
 import argparse
@@ -38,8 +31,6 @@ def _http(path, method="GET", extra=""):
     return f"http:\n  - method: {method}\n    path:\n      - \"{path}\"\n{extra}"
 
 
-# --- 1. scope: scheme, host and port of the target ---------------------------
-
 @pytest.mark.parametrize("path,kept", [
     ("{{BaseURL}}", True),
     ("{{BaseURL}}/jobs/", True),
@@ -47,12 +38,10 @@ def _http(path, method="GET", extra=""):
     ("{{RootURL}}/x", True),
     ("{{Scheme}}://{{Hostname}}/x", True),
     ("{{Scheme}}://{{Host}}:{{Port}}/x", True),
-    # The four templates that left the target in 1.3.16 (ports 4040, 80, 9091, 9182).
     ("{{BaseURL}}:4040/jobs/", False),
     ("{{BaseURL}}:80/SMS_DP_SMSPKG$/Datalib", False),
     ("{{BaseURL}}:9091/healthz", False),
     ("{{BaseURL}}:9182", False),
-    # Host without its port is port 80 or 443; a fixed scheme leaves https for http.
     ("http://{{Host}}/", False),
     ("{{Scheme}}://{{Host}}/x", False),
     ("https://{{Hostname}}/x", False),
@@ -97,7 +86,6 @@ def test_active_allows_any_method_but_only_on_target(tmp_path):
     assert WebEngineScanner._template_on_target_uncached(raw_host) is False
     assert WebEngineScanner._template_on_target_uncached(raw_abs) is False
     assert WebEngineScanner._template_on_target_uncached(raw_port) is False
-    # Passive still refuses all of them: not GET, or raw.
     for f in (post, raw_ok):
         assert WebEngineScanner._template_is_get_only_uncached(f) is False
 
@@ -120,20 +108,15 @@ def test_active_drops_other_protocols_and_ports(tmp_path, body):
     ("{{Hostname}}' *; sleep 7; '", True), ("{{FQDN}}", True), ("{{Host}}:443", True), ("localhost", True),
     ("127.0.0.1:9666", True), ("192.168.0.1", True), ("{{randstr}}.tld", True),
     ("{{randstr}}.invalid", True), ("", True), ("AAAA", True),
-    # Out-of-band domains and other named domains are looked up: refused.
     ("{{interactsh-url}}", False), ("' *; host {{interactsh-url}}; '", False), ("oast.me", False),
     ("oast.pro", False), ("interact.sh", False), ("interact.sh#{{randstr}}.{{Hostname}}", False),
     ("example.com", False), ("{{randstr}}.attacker.example", False), ("{{unknown_var}}", False),
-    # The target's name glued to more name characters is looked up under another domain.
     ("{{Hostname}}.evil.com", False), ("{{FQDN}}.attacker.net", False),
     ("{{Hostname}}.{{randstr}}.com", False), ("{{Hostname}}_evil.com", False),
     ("evil-{{Hostname}}", False), ("x{{randstr}}.tld", False), ("{{Host}}.{{Port}}.evil.com", False),
-    # A URL as Host makes the engine look up "http://<target>".
     ("{{BaseURL}}", False), ("{{RootURL}}", False),
 ])
 def test_a_host_header_naming_an_outside_domain_is_dropped(tmp_path, value, kept):
-    """The engine looks the Host header up in DNS before sending (the request still goes to
-    the target): a Host naming an outside or out-of-band domain is refused, the rest runs."""
     f = _template(tmp_path, _http("{{BaseURL}}", extra=f"    headers:\n      Host: \"{value}\"\n"))
     assert WebEngineScanner._template_is_get_only_uncached(f) is kept
     raw = _template(tmp_path, "http:\n  - raw:\n      - |\n        GET / HTTP/1.1\n"
@@ -163,7 +146,6 @@ def test_the_engine_uses_this_machines_resolvers(tmp_path, monkeypatch):
     conf = tmp_path / "resolv.conf"
     conf.write_text("# x\nnameserver 127.0.0.53\nnameserver fe80::1%eth0\nnameserver fe80::2\n"
                     "nameserver 2001:db8::53\nnameserver bad\noptions edns0\n")
-    # A link-local resolver keeps its interface; without one it is skipped.
     assert web_scanner.system_resolvers(str(conf)) == ["127.0.0.53:53", "[fe80::1%eth0]:53", "[2001:db8::53]:53"]
     assert web_scanner.system_resolvers(str(tmp_path / "none")) == []
     monkeypatch.setattr(web_scanner, "system_resolvers", lambda: ["127.0.0.53:53"])
@@ -242,8 +224,6 @@ def test_passive_scan_runs_only_on_target_templates(tmp_path, monkeypatch):
     ("https://example.com/", ["http/misconfiguration/post.yaml", "http/technologies/on.yaml", "ssl/tls.yaml"]),
 ])
 def test_active_scan_never_runs_the_whole_set(tmp_path, monkeypatch, target, expected):
-    """1.3.16 passed no -t in active mode: the engine ran every template, other ports and
-    protocols included."""
     root = _tree(str(tmp_path / "tpl"))
     seen, out = _scan(monkeypatch, root, target, active=True)
     assert out["success"], out
@@ -266,8 +246,6 @@ def test_real_templates_that_left_the_target_are_dropped():
         assert WebEngineScanner._template_is_get_only_uncached(p) is False, p
         assert WebEngineScanner._template_on_target_uncached(p, https_target=True) is False, p
 
-
-# --- 2. templates from GitHub only -----------------------------------------------
 
 def _release_tarball(top="org-repo-abc123", n=web_scanner.MIN_INSTALLED_TEMPLATES, extra=()):
     buf = io.BytesIO()
@@ -336,7 +314,6 @@ def test_templates_install_talks_to_github_only(github):
     ignore = os.path.join(os.path.dirname(web_scanner.templates_config_path()), externals.WEB_ENGINE_IGNORE_FILE)
     assert os.path.isfile(ignore)
 
-    # The same release again: the lookup only, nothing downloaded.
     github["urls"].clear()
     assert s._install_templates() is True
     assert github["urls"] == [externals.WEB_TEMPLATES_LATEST_URL]
@@ -395,8 +372,6 @@ def test_every_scan_disables_the_engine_update_check(tmp_path, monkeypatch):
     seen, _ = _scan(monkeypatch, root, "http://127.0.0.1:18101/", active=False)
     assert externals.WEB_ENGINE_NO_UPDATE_CHECK_FLAG in seen["cmd"]
 
-
-# --- 3. the loopback refusal says how to allow a target you own ---------------------
 
 def _run_cli(*argv, env_extra=None):
     env = dict(os.environ, NARVY_TELEMETRY="0", COLUMNS="60", **(env_extra or {}))
@@ -498,8 +473,6 @@ def test_readme_help_and_messages_name_no_third_party_tool():
         assert not found, (found, text[:300])
 
 
-# --- 4. the text report names the missing header ------------------------------------
-
 def _finding(matcher, severity="low", url="https://example.com/"):
     return {"template_id": "http-missing-security-headers", "title": "HTTP Missing Security Headers",
             "matcher_name": matcher, "severity": severity, "url": url}
@@ -537,8 +510,6 @@ def test_header_name_comes_from_the_matcher():
     assert WebEngineScanner.missing_header_name(_finding("")) is None
     assert WebEngineScanner.missing_header_name({"template_id": "x", "matcher_name": "csp"}) is None
 
-
-# --- version ---------------------------------------------------------------------
 
 def _changelog_section(version):
     text = open(os.path.join(REPO, "CHANGELOG.md"), encoding="utf-8").read()

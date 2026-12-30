@@ -1,12 +1,4 @@
-"""Mach-O reader for the iOS checks.
-
-Reads, per architecture slice: imported (undefined) symbols from LC_SYMTAB and
-from the LC_DYLD_CHAINED_FIXUPS import table, Objective-C selector references
-(__objc_selrefs resolved into __objc_methname), LC_BUILD_VERSION /
-LC_VERSION_MIN_IPHONEOS, LC_ENCRYPTION_INFO and the entitlements blob of the
-embedded code signature. Layouts follow Apple's <mach-o/loader.h>,
-<mach-o/nlist.h>, <mach-o/fixup-chains.h> and <kern/cs_blobs.h>.
-"""
+"""Mach-O reader for the iOS checks."""
 from __future__ import annotations
 
 import plistlib
@@ -165,7 +157,6 @@ def _parse_slice(buf: bytes, base: int, size: int) -> Slice:
             sl.dylibs.append(_cstr(data, off + name_off, cmdsize))
         off += cmdsize
 
-    # ---- imported symbols from the symbol table
     if symtab is not None:
         symoff, nsyms, stroff, strsize = symtab
         entsize = 16 if is64 else 12
@@ -181,7 +172,6 @@ def _parse_slice(buf: bytes, base: int, size: int) -> Slice:
                 if (n_type & 0x0E) == 0 and (n_type & 0x01) and n_strx < strsize:
                     sl.imports.add(_cstr(data, stroff + n_strx, 1024))
 
-    # ---- imported symbols from chained fixups
     pointer_formats: Set[int] = set()
     if chained is not None:
         dataoff, datasize = chained
@@ -214,12 +204,9 @@ def _parse_slice(buf: bytes, base: int, size: int) -> Slice:
                         if ordinal >= 0xFFF0:
                             ordinal -= 0x10000
                         name_off = v >> 32
-                # Only imports bound to a named dependent library count: ordinal 0 (this
-                # image), -1 (main executable), -2 (flat lookup) and -3 (weak coalescing)
-                # can resolve to the app's own definitions.
+                # The others can resolve to the app's own definitions.
                 if name_off is not None and ordinal >= 1 and name_off < len(syms):
                     sl.imports.add(_cstr(syms, name_off, 1024))
-            # pointer formats used by segments (to decode selector references)
             if starts_off + 4 <= len(blob):
                 seg_count = struct.unpack_from("<I", blob, starts_off)[0]
                 for i in range(min(seg_count, 64)):
@@ -227,14 +214,11 @@ def _parse_slice(buf: bytes, base: int, size: int) -> Slice:
                     if so and starts_off + so + 8 <= len(blob):
                         pointer_formats.add(struct.unpack_from("<H", blob, starts_off + so + 8)[0])
 
-    # ---- encryption
     if crypt is not None and crypt[2] != 0:
         sl.encrypted = True
 
-    # ---- selector references
     sl.selrefs, sl.selrefs_note = _selrefs(data, is64, sections, segments, crypt, pointer_formats)
 
-    # ---- entitlements
     if codesig is not None:
         sl.signed = True
         sl.entitlements = _entitlements(data, codesig[0], codesig[1])
@@ -286,7 +270,7 @@ def _candidates(v: int, text_base: int, is64: bool):
     if not is64:
         yield v
         return
-    if v >> 63:  # arm64e authenticated pointer: rebase target is a 32-bit runtime offset
+    if v >> 63:  # arm64e authenticated pointer
         if not (v >> 62) & 1:
             yield text_base + (v & 0xFFFFFFFF)
         return
@@ -294,11 +278,11 @@ def _candidates(v: int, text_base: int, is64: bool):
         return
     yield v  # plain pointer (no chained fixups)
     t36 = v & 0xFFFFFFFFF
-    yield t36  # DYLD_CHAINED_PTR_64: vmaddr
-    yield text_base + t36  # DYLD_CHAINED_PTR_64_OFFSET: runtime offset
+    yield t36  # DYLD_CHAINED_PTR_64
+    yield text_base + t36  # DYLD_CHAINED_PTR_64_OFFSET
     t43 = v & 0x7FFFFFFFFFF
-    yield t43  # DYLD_CHAINED_PTR_ARM64E rebase: vmaddr
-    yield text_base + t43  # ARM64E_USERLAND(24): runtime offset
+    yield t43  # DYLD_CHAINED_PTR_ARM64E
+    yield text_base + t43  # ARM64E_USERLAND(24)
 
 
 def _entitlements(data: bytes, off: int, size: int) -> Optional[dict]:
@@ -320,7 +304,7 @@ def _entitlements(data: bytes, off: int, size: int) -> Optional[dict]:
                 return plistlib.loads(blob[boff + 8:boff + blen])
             except Exception:  # noqa: BLE001
                 return None
-    return {}  # signed, but without an entitlements blob
+    return {}  # signed, without entitlements
 
 
 def parse_macho(buf: bytes) -> List[Slice]:

@@ -1,4 +1,4 @@
-"""Run commands on a host with the system ssh client, using a temp key file and per-call known_hosts."""
+"""Run commands on a host with the system ssh client."""
 
 from __future__ import annotations
 
@@ -14,16 +14,16 @@ from typing import Optional
 logger = logging.getLogger(__name__)
 
 DEFAULT_TIMEOUT = 120
-# accept-new trusts an unknown host on first contact but rejects a CHANGED key.
+# Trusts an unknown host, rejects a changed key.
 DEFAULT_HOSTKEY_POLICY = "accept-new"
 
-# Leading '-' is rejected to prevent ssh option smuggling.
+# No leading '-': it would be read as an ssh option.
 _HOSTNAME_RE = re.compile(r"^(?!-)[A-Za-z0-9._:\-]{1,255}$")
 _USER_RE = re.compile(r"^(?!-)[A-Za-z0-9._\-]{1,64}$")
 
 
 class SSHExecError(RuntimeError):
-    """Transport or parameter-validation failure; a non-zero remote exit is not one."""
+    pass
 
 
 @dataclass
@@ -35,8 +35,6 @@ class SSHResult:
 
 @dataclass
 class HostConn:
-    """Connection parameters for one target host; credentials are plaintext here."""
-
     hostname: str
     user: str
     port: int = 22
@@ -44,7 +42,7 @@ class HostConn:
     password: Optional[str] = None
     known_host_key: Optional[str] = None
     hostkey_policy: str = DEFAULT_HOSTKEY_POLICY
-    # True lets ssh resolve auth from ~/.ssh/config/agent instead of explicit credentials.
+    # Let ssh use its own config and agent.
     use_ambient_identity: bool = False
 
 
@@ -60,20 +58,19 @@ def _validate_conn(conn: HostConn) -> None:
     if not (1 <= port <= 65535):
         raise SSHExecError("ssh port out of range")
     if conn.password and not conn.private_key and not conn.known_host_key:
-        # Without a pinned key a first-connect MITM captures the cleartext password.
+        # Without a known key, a man in the middle gets the password.
         raise SSHExecError(
             "password auth requires a pinned host key (known_host_key); "
             "refusing accept-new TOFU for password targets")
 
 
 def known_hosts_entry_host(hostname: str, port: int) -> str:
-    """known_hosts keys a non-default port as `[host]:port`."""
     return hostname if int(port) == 22 else f"[{hostname}]:{int(port)}"
 
 
 def capture_host_key(hostname: str, port: int = 22,
                      timeout: int = 15) -> Optional[str]:
-    """ssh-keyscan the host and return its strongest host key ("algo base64")."""
+    """The strongest host key ("algo base64")."""
     if not _HOSTNAME_RE.match(hostname or ""):
         return None
     try:
@@ -125,7 +122,7 @@ def _base_ssh_opts(conn: HostConn, key_path: Optional[str],
         "-o", f"UserKnownHostsFile={known_hosts_path}",
         "-o", "ConnectTimeout=15",
         "-o", "NumberOfPasswordPrompts=1",
-        # Never offer this machine's own identities or agent to the target.
+        # Never offer this machine's own keys to the host.
         "-o", "IdentitiesOnly=yes",
         "-o", "IdentityAgent=none",
         "-p", str(int(conn.port)),
@@ -144,7 +141,7 @@ def _base_ssh_opts(conn: HostConn, key_path: Optional[str],
 
 def ssh_exec(conn: HostConn, remote_cmd: str,
              timeout: int = DEFAULT_TIMEOUT) -> SSHResult:
-    """Run one command on `conn` over SSH; `remote_cmd` reaches the shell as one arg. Non-zero exit is returned, not raised."""
+    """A non-zero remote exit is returned, not raised."""
     _validate_conn(conn)
 
     key_path: Optional[str] = None
@@ -185,7 +182,7 @@ def ssh_exec(conn: HostConn, remote_cmd: str,
                 f"ssh to {conn.hostname}:{conn.port} timed out "
                 f"after {timeout}s") from exc
 
-        # ssh reserves exit 255 for its own failures; remote codes are < 255.
+        # ssh keeps 255 for its own failures.
         if proc.returncode == 255:
             raise SSHExecError(
                 f"ssh transport failure to {conn.hostname}:{conn.port}: "
@@ -202,7 +199,6 @@ def ssh_exec(conn: HostConn, remote_cmd: str,
 
 
 def ssh_probe(conn: HostConn, timeout: int = 20) -> SSHResult:
-    """Cheap connectivity and identity check."""
     return ssh_exec(conn, "echo NARVY_SSH_OK; id -un; uname -a", timeout=timeout)
 
 

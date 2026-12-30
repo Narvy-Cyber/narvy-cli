@@ -1,9 +1,4 @@
-"""Builders for minimal synthetic fixtures (APK, AAB, split sets, ELF, Mach-O, IPA).
-
-They produce real binary formats (validated against aapt, llvm-readelf and
-llvm-nm in test_builders.py when those tools are installed), so each rule can
-be exercised with a positive and a negative case.
-"""
+"""Builders for minimal synthetic fixtures (APK, AAB, split sets, ELF, Mach-O, IPA)."""
 from __future__ import annotations
 
 import io
@@ -27,10 +22,8 @@ FGS = {"dataSync": 0x01, "mediaPlayback": 0x02, "phoneCall": 0x04, "location": 0
        "systemExempted": 0x400, "shortService": 0x800, "mediaProcessing": 0x2000, "specialUse": 0x40000000}
 
 
-# ----------------------------------------------------------------------------- XML model
 class E:
-    """Element spec. attrs: {name: value}; android attrs use 'android:' prefix.
-    Values: bool, int, str, or ('ref', 0x7f...) or ('hex', int)."""
+    """Element spec. attrs: {name: value}; android attrs use 'android:' prefix."""
 
     def __init__(self, tag: str, attrs: Optional[dict] = None, children: Optional[list] = None, text: str = ""):
         self.tag = tag
@@ -57,7 +50,6 @@ def manifest(package="com.example.app", target=36, min_sdk=24, app_attrs=None, a
     return E("manifest", {"package": package, "android:versionCode": 1, "android:versionName": "1.0"}, children)
 
 
-# ----------------------------------------------------------------------------- AXML writer
 def _pool(strings: List[str]) -> bytes:
     offs = []
     data = b""
@@ -76,7 +68,6 @@ def _pool(strings: List[str]) -> bytes:
 
 
 def axml(root: E) -> bytes:
-    # collect attribute names: android attrs with ids first (resource map order)
     attr_names: List[str] = []
     ids: List[int] = []
     other: List[str] = []
@@ -146,7 +137,6 @@ def axml(root: E) -> bytes:
     return struct.pack("<HHI", 0x0003, 8, 8 + len(body)) + body
 
 
-# ----------------------------------------------------------------------------- ARSC writer
 def arsc(entries: Dict[int, Tuple[str, object]], package="com.example.app") -> bytes:
     """entries: res_id -> ('file', 'res/xml/x.xml') | ('bool', True). Single default config."""
     values: List[str] = []
@@ -195,7 +185,6 @@ def arsc(entries: Dict[int, Tuple[str, object]], package="com.example.app") -> b
     return struct.pack("<HHII", 0x0002, 12, 12 + len(body), 1) + body
 
 
-# ----------------------------------------------------------------------------- ELF writer
 def elf64(aligns: Sequence[int], machine: int = 183) -> bytes:
     """Minimal ELF64 shared object with one PT_LOAD per alignment value."""
     phnum = len(aligns)
@@ -219,12 +208,9 @@ def elf32(aligns: Sequence[int], machine: int = 40) -> bytes:
     return eh + ph
 
 
-# ----------------------------------------------------------------------------- APK / split sets
 def apk(man: E, files: Optional[Dict[str, bytes]] = None, stored: Sequence[str] = (), align_stored: Optional[int] = None,
         misalign: bool = False) -> bytes:
-    """Build an APK. Paths in `stored` are written uncompressed; if align_stored is
-    given, their data is padded (via the local extra field) to that alignment,
-    or deliberately offset by 4 bytes when misalign=True."""
+    """Build an APK."""
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
         z.writestr("AndroidManifest.xml", axml(man))
@@ -253,7 +239,6 @@ def split_set(apks: Dict[str, bytes]) -> bytes:
     return buf.getvalue()
 
 
-# ----------------------------------------------------------------------------- protobuf (AAB)
 def _varint(n: int) -> bytes:
     if n < 0:
         n += 1 << 64
@@ -342,14 +327,9 @@ def aab(man: E, files: Optional[Dict[str, bytes]] = None, resources: Optional[Di
     return buf.getvalue()
 
 
-# ----------------------------------------------------------------------------- Mach-O writer
 def macho(imports: Sequence[str] = (), sdk=(26, 0), minos=(15, 0), selectors: Sequence[str] = (),
           entitlements: Optional[dict] = None, encrypted: bool = False, defined: Sequence[str] = ()) -> bytes:
-    """Minimal arm64 MH_EXECUTE with LC_SEGMENT_64(__TEXT with __objc_methname,
-    __DATA with __objc_selrefs), LC_SYMTAB, LC_DYSYMTAB, LC_BUILD_VERSION,
-    optional LC_ENCRYPTION_INFO_64 and LC_CODE_SIGNATURE."""
     base = 0x100000000
-    # strings
     strtab = b"\x00"
     syms = []
     for name in list(defined) + list(imports):
@@ -363,7 +343,6 @@ def macho(imports: Sequence[str] = (), sdk=(26, 0), minos=(15, 0), selectors: Se
         sel_offs.append(len(methname))
         methname += s.encode() + b"\x00"
     methname = methname or b"\x00"
-    # layout: header+cmds at 0, methname at 0x4000 (__TEXT), selrefs at 0x8000 (__DATA), linkedit at 0xC000
     text_off, data_off, link_off = 0x4000, 0x8000, 0xC000
     methname_addr = base + text_off
     selrefs = b"".join(struct.pack("<Q", methname_addr + o) for o in sel_offs)

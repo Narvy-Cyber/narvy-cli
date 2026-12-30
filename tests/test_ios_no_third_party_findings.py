@@ -1,7 +1,4 @@
-"""iOS findings never land in third-party SDK paths.
-
-    python tests/test_ios_no_third_party_findings.py --ipa app.ipa | --source /path/to/repo
-"""
+"""iOS findings never land in third-party SDK paths."""
 import argparse
 import os
 import sys
@@ -25,8 +22,6 @@ def check_ipa(ipa_path):
         return []
     for finding in result.get("findings", []):
         fp = finding.get("file_path", "")
-        # The leak class guarded here: a finding whose file_path points into a
-        # Frameworks/*.framework whose name is a known third-party SDK.
         base = os.path.basename(fp.rstrip("/")).replace(".framework", "").replace(".dylib", "")
         if "Frameworks/" in fp or "/Frameworks/" in fp:
             if is_third_party_framework_name(base):

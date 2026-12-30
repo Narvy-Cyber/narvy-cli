@@ -1,19 +1,13 @@
-"""`narvy store-check`: wiring into the narvy command, exit codes, no telemetry,
-and the engine kept byte-identical to the copy the hosted service runs."""
-import hashlib
+"""`narvy store-check`: wiring into the narvy command, exit codes, no telemetry."""
 import json
 import os
 import subprocess
 import sys
 
-import pytest
-
 import builders as B
-import narvy.store_check as engine
 from narvy import telemetry
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-HOSTED_COPY = os.path.join(os.environ.get("NARVY_HOSTED_ENGINE_DIR") or os.devnull, "src", "store_check")
 
 
 def _narvy(*args):
@@ -65,22 +59,3 @@ def test_listed_in_top_level_help():
 
 def test_store_check_sends_no_telemetry():
     assert "store-check" not in telemetry.COMMANDS
-
-
-def _tree_digest(root):
-    h = hashlib.sha256()
-    for dirpath, dirnames, filenames in os.walk(root):
-        dirnames[:] = sorted(d for d in dirnames if d != "__pycache__")
-        for n in sorted(f for f in filenames if f.endswith(".py")):
-            p = os.path.join(dirpath, n)
-            h.update(os.path.relpath(p, root).replace(os.sep, "/").encode() + b"\0")
-            with open(p, "rb") as fh:
-                h.update(fh.read() + b"\0")
-    return h.hexdigest()
-
-
-def test_engine_is_byte_identical_to_the_hosted_copy():
-    if not os.path.isdir(HOSTED_COPY):
-        pytest.skip("hosted engine checkout not present on this machine")
-    cli = os.path.dirname(os.path.abspath(engine.__file__))
-    assert _tree_digest(cli) == _tree_digest(HOSTED_COPY), f"narvy/store_check drifted from {HOSTED_COPY}"

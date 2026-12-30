@@ -1,21 +1,4 @@
-"""Size the decompiler Java heap from the app's DEX header counts and the memory free right now.
-
-A scan is never refused on memory grounds. The heap is
-
-    min(--max-mem if given, what fits in free memory, a generous margin over the estimate)
-
-and when even the estimate does not fit, decompiler still runs with the largest heap
-that does, with a warning. decompiler.decompile_apk retries once when decompiler
-really runs out of memory, then fails with the numbers.
-
-Calibration (decompiler 1.5.0, OpenJDK 17/21, G1, 8 CPUs; peak RSS from wait4):
-  - the JVM's resident memory above -Xmx is ~250 MB plus ~5% of the heap
-    (metaspace, code cache, GC tables, thread stacks), not a 30% multiplier;
-  - -Xmx is a ceiling G1 grows into: a 6.5k-class app peaks at 0.7 GB RSS
-    with -Xmx512m and at 1.5 GB with -Xmx4g, for the same output. Capping
-    the heap near the need is what keeps a laptop out of swap;
-  - see tests/test_apk_memory_preflight.py for the measured table.
-"""
+"""Size the decompiler's Java heap from the app size and the free memory."""
 
 import ctypes
 import logging
@@ -28,28 +11,21 @@ from typing import Iterable, NamedTuple, Optional, Sequence, Union
 
 logger = logging.getLogger(__name__)
 
-# Class count is the discriminating estimator; the other two add caution under max().
 HEAP_MB_PER_CLASS = 0.050
 HEAP_MB_PER_METHOD = 0.0073
 HEAP_MB_PER_DEX_MB = 45.0
 
 MIN_ESTIMATE_MB = 512
 
-# Resident memory the JVM uses on top of the heap at peak: a fixed part plus a
-# small share of the heap (GC tables). Measured +200..+400 MB from -Xmx384m to -Xmx4g.
+# Memory the JVM uses on top of the heap.
 JVM_NONHEAP_FIXED_MB = 256
 JVM_NONHEAP_PER_HEAP = 0.05
-# Left free for the OS and whatever else is open. "Available" already counts
-# reclaimable cache (Linux MemAvailable, Windows standby list, macOS compressor).
+# Left free for the OS.
 OS_HEADROOM_MB = 128
 
-# Smallest heap worth starting the decompiler with (its launcher's own -Xms is 256M).
 MIN_HEAP_MB = 256
-# With free memory to spare, the heap is this multiple of the estimate (at least
-# DEFAULT_MIN_HEAP_MB). More than that buys nothing but a bigger resident set.
 HEAP_MARGIN = 2.0
 DEFAULT_MIN_HEAP_MB = 1024
-# Heap used when the free memory cannot be read and no --max-mem was given.
 UNKNOWN_RAM_CAP_MB = 4096
 
 
@@ -58,19 +34,19 @@ class DexStats(NamedTuple):
     classes: int
     dex_files: int
     dex_bytes: int
-    ok: bool  # False => header read failed, callers must not gate on this
+    ok: bool  # False: header read failed
 
 
 class HeapPlan(NamedTuple):
-    xmx_mb: int                  # -Xmx for the first decompiler run
-    estimated_mb: int            # estimate_heap_mb(): the app's size in heap terms (0 = unknown)
-    available_mb: Optional[int]  # free memory right now (None = unknown)
-    requested_mb: Optional[int]  # --max-mem as a cap, None when sized automatically
-    fit_mb: Optional[int]        # largest heap that fits in free memory (None = unknown)
+    xmx_mb: int  # -Xmx of the first run
+    estimated_mb: int  # 0 = unknown
+    available_mb: Optional[int]  # None = unknown
+    requested_mb: Optional[int]  # --max-mem
+    fit_mb: Optional[int]  # None = unknown
     stats: DexStats
-    fits: bool                   # False when the estimate is above the heap used
-    note: str                    # informational line ("" when nothing to say)
-    warning: str                 # shown before the decompiler starts when the estimate does not fit
+    fits: bool
+    note: str
+    warning: str
 
     @property
     def xmx(self) -> str:
@@ -78,7 +54,7 @@ class HeapPlan(NamedTuple):
 
 
 def parse_mem_arg(value: str) -> Optional[int]:
-    """Parse a JVM-style memory string ('4g', '4096m', '512k') to MB, or None."""
+    """'4g', '4096m' or '512k' in MB, or None."""
     if not value:
         return None
     m = re.fullmatch(r"\s*(\d+)\s*([kmgKMG]?)[bB]?\s*", str(value))
@@ -92,14 +68,12 @@ def parse_mem_arg(value: str) -> Optional[int]:
         return n
     if unit == "k":
         return max(1, n // 1024)
-    return max(1, n // (1024 * 1024))  # bare number = bytes, per java -Xmx
+    return max(1, n // (1024 * 1024))  # a bare number is bytes, as for java -Xmx
 
 
 def is_auto(value) -> bool:
     return value is None or str(value).strip().lower() in ("", "auto")
 
-
-# --- free memory ----------------------------------------------------------
 
 def _linux_meminfo_available_mb(text: Optional[str] = None) -> Optional[int]:
     if text is None:
@@ -122,17 +96,11 @@ def _read(path: str) -> Optional[str]:
 
 def _cgroup_available_mb(root: str = "/sys/fs/cgroup",
                          proc_cgroup: Optional[str] = None) -> Optional[int]:
-    """Memory left under this process's cgroup limit (Docker --memory, CI caps,
-    systemd MemoryMax), or None when there is no limit.
-
-    /proc/meminfo shows the whole host inside a container, so a 2 GB container
-    on a 64 GB host would otherwise size the heap for 60 GB and be OOM-killed.
-    Reclaimable page cache (inactive_file) is counted as free, like MemAvailable.
-    """
+    """Memory left under the cgroup limit; in a container, /proc/meminfo shows the whole host."""
     if proc_cgroup is None:
         proc_cgroup = _read("/proc/self/cgroup") or ""
     best = None
-    # cgroup v2: "0::/path". Every ancestor's limit applies too.
+    # Every ancestor's limit applies too.
     m = re.search(r"^0::(\S*)", proc_cgroup, re.M)
     if m:
         rel = m.group(1).strip("/")
@@ -152,7 +120,6 @@ def _cgroup_available_mb(root: str = "/sys/fs/cgroup",
             free_mb = max(0, min(free, int(limit)) // (1024 * 1024))
             best = free_mb if best is None else min(best, free_mb)
         return best
-    # cgroup v1 memory controller.
     for line in proc_cgroup.splitlines():
         fields = line.split(":", 2)
         if len(fields) == 3 and "memory" in fields[1].split(","):
@@ -162,7 +129,7 @@ def _cgroup_available_mb(root: str = "/sys/fs/cgroup",
                 usage = _read(os.path.join(d, "memory.usage_in_bytes"))
                 if not (limit and usage and limit.isdigit() and usage.isdigit()):
                     continue
-                if int(limit) >= (1 << 60):  # "unlimited" is a huge page-aligned number
+                if int(limit) >= (1 << 60):  # "unlimited" is a huge number
                     return None
                 stat = _read(os.path.join(d, "memory.stat")) or ""
                 im = re.search(r"^total_inactive_file (\d+)", stat, re.M)
@@ -186,13 +153,7 @@ class _MemStatusEx(ctypes.Structure):
 
 
 def _windows_available_mb(stat: Optional[_MemStatusEx] = None) -> Optional[int]:
-    """Windows: ullAvailPhys, the "Available" figure of Task Manager.
-
-    It already includes the standby list (file cache Windows hands back on
-    demand), so it is not the pessimistic "Free" number. Bounded by the commit
-    still available (ullAvailPageFile): the JVM commits its heap as it grows,
-    and a full commit charge fails the allocation even with RAM free.
-    """
+    """Bounded by the commit limit: past it, an allocation fails even with free RAM."""
     if stat is None:
         stat = _MemStatusEx()
         stat.dwLength = ctypes.sizeof(_MemStatusEx)
@@ -206,9 +167,7 @@ def _windows_available_mb(stat: Optional[_MemStatusEx] = None) -> Optional[int]:
 
 
 def available_ram_mb() -> Optional[int]:
-    """Best-effort memory a new process can use right now, in MB, or None if unknown."""
-    # Test hook (platform CI): pretend this much is free, to run the low-memory
-    # path end to end on a runner that has plenty.
+    """In MB, or None if unknown."""
     forced = os.environ.get("NARVY_ASSUME_AVAILABLE_MB", "").strip()
     if forced.isdigit():
         return int(forced)
@@ -224,7 +183,6 @@ def available_ram_mb() -> Optional[int]:
             return _darwin_available_mb()
         elif system == "Windows":
             return _windows_available_mb()
-        # Generic POSIX fallback, also covers Linux if /proc is unreadable.
         if hasattr(os, "sysconf") and "SC_AVPHYS_PAGES" in os.sysconf_names:
             return (os.sysconf("SC_AVPHYS_PAGES") * os.sysconf("SC_PAGE_SIZE")) // (1024 * 1024)
     except Exception as e:  # noqa: BLE001
@@ -243,7 +201,6 @@ def _sysctl_int(name: str) -> Optional[int]:
 
 
 def _vm_stat_available_mb(out: str) -> Optional[int]:
-    """free + inactive + speculative + purgeable pages from `vm_stat` output, in MB."""
     page = 4096
     pm = re.search(r"page size of (\d+) bytes", out)
     if pm:
@@ -258,13 +215,7 @@ def _vm_stat_available_mb(out: str) -> Optional[int]:
 
 def _darwin_available_mb(memsize: Optional[int] = None, level: Optional[int] = None,
                          vm_stat_out: Optional[str] = None) -> Optional[int]:
-    """Available memory on macOS.
-
-    The kernel's own figure is kern.memorystatus_level (the "free percentage"
-    `memory_pressure` prints), which counts memory the compressor can reclaim.
-    Page counts from vm_stat miss that and read a few GB low on a machine that
-    is not under pressure at all, so they are only the fallback.
-    """
+    """vm_stat reads a few GB low, so it is only the fallback."""
     import subprocess
     if memsize is None:
         memsize = _sysctl_int("hw.memsize")
@@ -284,10 +235,7 @@ def _darwin_available_mb(memsize: Optional[int] = None, level: Optional[int] = N
     return max(known) if known else None
 
 
-# --- app size -------------------------------------------------------------
-
 def _is_app_dex(name: str) -> bool:
-    """True for app-code DEX (APK `classes*.dex` or App Bundle `<module>/dex/classes*.dex`), not asset .dex."""
     base = name.rsplit("/", 1)[-1]
     if not (base.startswith("classes") and base.endswith(".dex")):
         return False
@@ -298,7 +246,7 @@ def _is_app_dex(name: str) -> bool:
 
 
 def read_dex_stats(apk_path: str) -> DexStats:
-    """Read method/class counts from DEX headers (Dalvik spec: method_ids_size @0x58, class_defs_size @0x60, uint32 LE)."""
+    """Method and class counts from the DEX headers."""
     methods = classes = count = 0
     dex_bytes = 0
     try:
@@ -315,7 +263,7 @@ def read_dex_stats(apk_path: str) -> DexStats:
                     continue
                 m = struct.unpack_from("<I", hdr, 0x58)[0]
                 c = struct.unpack_from("<I", hdr, 0x60)[0]
-                # Corrupt-header guard: no real DEX holds these counts.
+                # Corrupt header.
                 if m > 5_000_000 or c > 1_000_000:
                     continue
                 methods += m
@@ -329,7 +277,6 @@ def read_dex_stats(apk_path: str) -> DexStats:
 
 
 def read_dex_stats_all(paths: Iterable[str]) -> DexStats:
-    """Summed DEX stats over every input the decompiler gets (base APK plus split feature modules)."""
     total = DexStats(0, 0, 0, 0, ok=False)
     for p in paths:
         s = read_dex_stats(p)
@@ -350,20 +297,15 @@ def _raw_estimate_mb(stats: DexStats) -> int:
 
 
 def estimate_heap_mb(stats: DexStats) -> int:
-    """Estimated -Xmx (MB) the decompiler needs to decompile an app of this size."""
     if not stats.ok:
         return 0
     return max(MIN_ESTIMATE_MB, _raw_estimate_mb(stats))
 
 
-# Smallest heap that decompiled cleanly, over the raw estimate: 1.1x (6.5k
-# classes), 1.5-2.0x (20.7k), 1.6x (37.7k). Below NEED_FACTOR x raw the scan
-# still runs, with a warning.
 NEED_FACTOR = 1.5
 
 
 def needed_heap_mb(stats: DexStats) -> int:
-    """Heap below which the decompiler is likely to run out of memory on this app (0 = unknown)."""
     raw = _raw_estimate_mb(stats)
     return max(MIN_HEAP_MB, int(raw * NEED_FACTOR)) if raw else 0
 
@@ -380,12 +322,10 @@ _fmt_mb = fmt_mb
 
 
 def jvm_resident_mb(xmx_mb: int) -> int:
-    """Expected peak resident memory of a decompiler JVM running with -Xmx{xmx_mb}m."""
     return int(xmx_mb * (1 + JVM_NONHEAP_PER_HEAP) + JVM_NONHEAP_FIXED_MB)
 
 
 def heap_that_fits_mb(available_mb: Optional[int]) -> Optional[int]:
-    """Largest -Xmx whose JVM (heap + non-heap) fits in `available_mb`, keeping OS headroom."""
     if available_mb is None:
         return None
     room = available_mb - OS_HEADROOM_MB - JVM_NONHEAP_FIXED_MB
@@ -406,7 +346,7 @@ _MEASURE = object()
 
 def plan_heap(apk_paths: Union[str, Sequence[str]], max_mem: Optional[str] = None,
               available_mb=_MEASURE, stats: Optional[DexStats] = None) -> HeapPlan:
-    """Pick the decompiler heap. Never refuses: the worst case is a warning plus the largest heap that fits."""
+    """Never refuses: at worst, a warning and the largest heap that fits."""
     if isinstance(apk_paths, str):
         apk_paths = [apk_paths]
     if stats is None:
@@ -426,7 +366,6 @@ def plan_heap(apk_paths: Union[str, Sequence[str]], max_mem: Optional[str] = Non
     elif not requested:
         caps.append(UNKNOWN_RAM_CAP_MB)
     xmx = min(caps)
-    # Never below the floor, and never above an explicit --max-mem.
     xmx = max(MIN_HEAP_MB, _round_down(xmx))
     if requested and requested < MIN_HEAP_MB:
         xmx = requested
@@ -457,5 +396,4 @@ def plan_heap(apk_paths: Union[str, Sequence[str]], max_mem: Optional[str] = Non
 
 
 def check_memory_preflight(apk_path, max_mem=None, available_mb=_MEASURE) -> HeapPlan:
-    """Backward-compatible name for plan_heap()."""
     return plan_heap(apk_path, max_mem, available_mb=available_mb)

@@ -1,26 +1,4 @@
-"""Local vulnerability database: download per ecosystem, match on this machine.
-
-No package name leaves the machine. For each ecosystem a scan needs, the CLI
-downloads that ecosystem's database export from narvy.io, turns it into one
-SQLite file under ~/.cache/narvy/vulndb/ and answers every lookup from it. The
-download request carries the ecosystem name and nothing else.
-
-File format (same tables as the Narvy platform mirror), one file per ecosystem:
-
-  vulns(id, modified, withdrawn, data)      full advisory records, zlib-compressed JSON
-  entities(eco, name, vuln_id, kind, payload, cmin, cmax)
-                                            one row per matchable unit
-
-Matching follows the public database API: per-ecosystem name normalisation
-(PyPI PEP 503), the coarse-version prefilter, `versions` lists compared by
-ecosystem equality, ECOSYSTEM and SEMVER ranges walked with the ecosystem's
-version ordering (version_semantic), GIT ranges ignored, string matching when
-a version cannot be parsed, withdrawn records never matched.
-
-Refresh: a file older than 24 hours (NARVY_VULNDB_MAX_AGE_HOURS) is downloaded
-again before use; `narvy db update` forces it. The new file replaces the old
-one only once complete. With --offline nothing is downloaded.
-"""
+"""Local vulnerability database: one file per ecosystem, matched on this machine. No package name is sent."""
 
 from __future__ import annotations
 
@@ -47,19 +25,17 @@ from . import version_semantic as sem
 
 logger = logging.getLogger(__name__)
 
-# 2: NuGet and crates.io names stored lower-cased.
 SCHEMA_VERSION = "2"
 DEFAULT_EXPORT_BASE = "https://narvy.io/api/v1/vulndb/export"
 SHA256_HEADER = "X-Narvy-Vulndb-Sha256"
 DEFAULT_MAX_AGE_HOURS = 24.0
-# A copy older than this is never used: the dependency check is reported incomplete.
+# An older copy is never used.
 HARD_MAX_AGE_HOURS = 7 * 24
 DOWNLOAD_TIMEOUT_SECONDS = 120
 COMMIT_EVERY = 5000
-# A real export is never this small; anything below is refused as truncated.
+# Smaller than this, the download was cut.
 MIN_ZIP_BYTES = 22
 
-# Ecosystems the CLI can download (the ones its scanners query).
 ECOSYSTEMS = (
     "npm", "PyPI", "Go", "Maven", "Packagist", "RubyGems", "crates.io",
     "NuGet", "SwiftURL", "OSS-Fuzz", "Pub",
@@ -105,11 +81,6 @@ class LocalDBError(Exception):
         self.kind = kind
 
 
-# ---------------------------------------------------------------------------
-# Paths / config
-# ---------------------------------------------------------------------------
-
-
 def cache_dir() -> Path:
     raw = os.environ.get("NARVY_VULNDB_DIR", "").strip()
     if raw:
@@ -146,17 +117,11 @@ def utc_now_iso() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-# ---------------------------------------------------------------------------
-# Record -> entity rows (same function as the platform mirror)
-# ---------------------------------------------------------------------------
-
-
-# Matched case-insensitively, as the public API does.
+# Names that ignore case.
 _CASE_INSENSITIVE = {"NuGet", "crates.io"}
 
 
 def normalize_name(eco: str, name: str) -> str:
-    """Package name as stored and looked up: PEP 503 for PyPI, lower case for NuGet and crates.io."""
     base = sem.base_ecosystem(eco)
     if base in _CASE_INSENSITIVE:
         return name.lower()
@@ -180,7 +145,7 @@ def _event_of(e: Dict[str, Any]) -> Optional[Tuple[str, str]]:
 
 
 def sort_events(eco: str, events: List[Tuple[str, str]]) -> List[Tuple[str, str]]:
-    """By version then event type; by (string, type) if a version does not parse."""
+    """By version, or as text when a version cannot be read."""
     if not sem.supports(eco):
         return list(events)
     try:
@@ -212,7 +177,7 @@ def _coarse_or(eco: str, v: str) -> Optional[str]:
 
 def compute_entities(record: Dict[str, Any], only_ecosystems: Optional[Iterable[str]] = None
                      ) -> List[Tuple[str, str, str, int, str, str, str]]:
-    """Rows (eco, name, vuln_id, kind, payload_json, cmin, cmax) for a record."""
+    """Rows (eco, name, vuln_id, kind, payload_json, cmin, cmax) of a record."""
     vid = str(record.get("id") or "")
     keep = set(only_ecosystems) if only_ecosystems is not None else None
     rows: List[Tuple[str, str, str, int, str, str, str]] = []
@@ -287,10 +252,6 @@ def encode_record(record: Dict[str, Any]) -> bytes:
 def decode_record(blob: bytes) -> Dict[str, Any]:
     return json.loads(zlib.decompress(blob).decode("utf-8"))
 
-
-# ---------------------------------------------------------------------------
-# String fallback (versionIsMatchString + fuzzyMatchString)
-# ---------------------------------------------------------------------------
 
 _CANDIDATE = re.compile(r"(?i:\d+|rc\d*|alpha\d*|beta\d*|preview\d*)")
 _CANON = re.compile(r"[-_.]+")
@@ -373,18 +334,8 @@ def _matcher(eco: str, version: str, helper: bool) -> Callable[[int, str, str, s
     return eco_match
 
 
-# ---------------------------------------------------------------------------
-# Reader (one file = one ecosystem)
-# ---------------------------------------------------------------------------
-
-
 class EcosystemDB:
-    """Read-only view of one ecosystem file. The file is never written in
-    place (a refresh renames a new file over it), so it is opened immutable.
-
-    Every read goes through `_guard`: any SQLite, zlib or JSON error (a
-    damaged file) is raised as LocalDBError('local_db_corrupt'), never as a
-    raw exception that would end the dependency check."""
+    """One ecosystem, read only. A damaged file raises LocalDBError."""
 
     def __init__(self, path: Path):
         self.path = Path(path)
@@ -430,7 +381,7 @@ class EcosystemDB:
         return self._meta
 
     def verify(self) -> None:
-        """Size and sha256 against the sidecar written at build time."""
+        """Size and sha256 against the record written with the file."""
         side = sidecar_path(self.path)
         try:
             want = json.loads(side.read_text())
@@ -529,11 +480,6 @@ class EcosystemDB:
         return out
 
 
-# ---------------------------------------------------------------------------
-# Builder
-# ---------------------------------------------------------------------------
-
-
 INDEXES = "CREATE INDEX IF NOT EXISTS idx_entities_pkg ON entities(eco, name, vuln_id);"
 
 
@@ -550,7 +496,6 @@ def sha256_file(path: Path) -> str:
 
 
 def write_sidecar(db: Path, dest_db: Optional[Path] = None) -> None:
-    """Integrity record for `db`, written next to `dest_db` (default: db)."""
     side = sidecar_path(dest_db or db)
     tmp = Path(str(side) + ".tmp")
     tmp.write_text(json.dumps({"bytes": db.stat().st_size, "sha256": sha256_file(db)}))
@@ -563,7 +508,7 @@ def create_schema(conn: sqlite3.Connection) -> None:
 
 
 def upsert_record(conn: sqlite3.Connection, eco: str, record: Dict[str, Any], fresh: bool = False) -> None:
-    """`fresh`: the file is being built from scratch, no earlier rows to delete."""
+    """``fresh``: a new file, with no earlier rows to delete."""
     vid = str(record.get("id") or "")
     if not vid:
         return
@@ -573,7 +518,7 @@ def upsert_record(conn: sqlite3.Connection, eco: str, record: Dict[str, Any], fr
                  (vid, modified, withdrawn, encode_record(record)))
     conn.execute("INSERT OR REPLACE INTO sources(eco, id, modified) VALUES (?,?,?)", (eco, vid, modified))
     if not fresh:
-        # Same id twice in one export (not seen in practice): last copy wins.
+        # Same id twice: the last one wins.
         conn.execute("DELETE FROM entities WHERE vuln_id = ?", (vid,))
     rows = compute_entities(record, only_ecosystems=[eco])
     if rows:
@@ -604,8 +549,7 @@ def iter_zip_records(zf: zipfile.ZipFile) -> Iterator[Dict[str, Any]]:
 
 def build_db(eco: str, records: Iterable[Dict[str, Any]], dest: Path, snapshot_utc: Optional[str] = None,
              **extra_meta: Any) -> int:
-    """Write `records` into a new file at `dest` (replaced if present), plus its
-    integrity record. Returns the record count."""
+    """Returns the number of records."""
     dest = Path(dest)
     dest.unlink(missing_ok=True)
     conn = sqlite3.connect(str(dest))
@@ -637,11 +581,6 @@ def build_db(eco: str, records: Iterable[Dict[str, Any]], dest: Path, snapshot_u
     return n
 
 
-# ---------------------------------------------------------------------------
-# Download
-# ---------------------------------------------------------------------------
-
-
 def _flock(fh, blocking: bool = True) -> bool:
     try:
         import fcntl
@@ -655,7 +594,7 @@ def _flock(fh, blocking: bool = True) -> bool:
 
 
 class _Lock:
-    """Advisory per-ecosystem lock so two scans do not build the same file at once."""
+    """Two scans must not build the same file at once."""
 
     def __init__(self, path: Path):
         self.path = path
@@ -681,8 +620,7 @@ def _lock_path(directory: Path, eco: str) -> Path:
 
 
 def cleanup_orphans(directory: Optional[Path] = None) -> List[str]:
-    """Remove `.zip.part` / `.db.building` files left by an interrupted run.
-    Skipped for an ecosystem whose lock another process holds (a live download)."""
+    """Not when another process holds the lock."""
     directory = Path(directory or cache_dir())
     removed: List[str] = []
     if not directory.is_dir():
@@ -725,14 +663,7 @@ def _fresh_file(live: Path, max_age: float) -> Optional[EcosystemDB]:
 def download(eco: str, directory: Optional[Path] = None, session: Optional[requests.Session] = None,
              base: Optional[str] = None, notify: Optional[Callable[[str], None]] = None,
              skip_if_younger_than: Optional[float] = None) -> Dict[str, Any]:
-    """Download the export of `eco`, check its SHA-256, build the file and swap it in.
-
-    The request is a plain GET of a public URL naming the ecosystem; nothing
-    about the scanned project is sent. Raises LocalDBError on any failure,
-    leaving the previous file (if any) untouched. With `skip_if_younger_than`
-    (hours), nothing is downloaded when, once the lock is held, the file is
-    already that fresh (another scan refreshed it meanwhile).
-    """
+    """Raises LocalDBError on failure and keeps the previous file. The request only names the ecosystem."""
     if eco not in ECOSYSTEMS:
         raise LocalDBError("ecosystem_not_covered", "ecosystem %s has no database export the CLI downloads" % eco)
     directory = Path(directory or cache_dir())
@@ -800,14 +731,13 @@ def download(eco: str, directory: Optional[Path] = None, session: Optional[reque
                 raise LocalDBError("local_db_build_failed", "%s: %s" % (eco, exc))
             if n == 0:
                 raise LocalDBError("download_failed", "%s database download: the export holds no record" % eco)
-            # Opens read-only, matches its integrity record, or the old file stays.
+            # The new file is checked before it replaces the old one.
             check = EcosystemDB(building)
             check.verify()
             check.close()
             try:
                 os.replace(sidecar_path(building), sidecar_path(live))
                 os.replace(building, live)
-                # A damaged copy moved aside earlier is no longer needed.
                 Path(str(live) + ".corrupt").unlink(missing_ok=True)
             except OSError as exc:  # e.g. Windows, file held open by another scan
                 raise LocalDBError("local_db_build_failed", "%s: cannot replace %s (%s)" % (eco, live, exc))
@@ -831,7 +761,7 @@ def download(eco: str, directory: Optional[Path] = None, session: Optional[reque
 
 
 def quarantine(eco: str, directory: Optional[Path] = None) -> Optional[Path]:
-    """Move a damaged file aside as `<eco>.db.corrupt` (shown by `narvy db status`)."""
+    """Shown by `narvy db status`."""
     directory = Path(directory or cache_dir())
     live = db_path(eco, directory)
     bad = Path(str(live) + ".corrupt")
@@ -844,15 +774,8 @@ def quarantine(eco: str, directory: Optional[Path] = None) -> Optional[Path]:
         return None
 
 
-# ---------------------------------------------------------------------------
-# Store: picks / refreshes the file for each ecosystem
-# ---------------------------------------------------------------------------
-
-
 class LocalStore:
-    """Hands out one EcosystemDB per ecosystem, downloading it when missing,
-    damaged or older than `max_age` hours, unless `offline`. A copy older than
-    HARD_MAX_AGE_HOURS is never used."""
+    """One database per ecosystem, downloaded when missing, damaged or too old."""
 
     def __init__(self, directory: Optional[Path] = None, offline: bool = False,
                  max_age: Optional[float] = None, session: Optional[requests.Session] = None,
@@ -890,8 +813,7 @@ class LocalStore:
             return db
 
     def recover(self, eco: str, cause: LocalDBError) -> EcosystemDB:
-        """A read failed on a damaged file: move it aside and download it again
-        (not with --offline). Raises LocalDBError if no good copy can be had."""
+        """Downloads a damaged file again. LocalDBError when there is no good copy."""
         with self._lock:
             db = self._dbs.pop(eco, None)
             if db is not None:
@@ -963,7 +885,6 @@ class LocalStore:
                                            skip_if_younger_than=self.max_age))
         except LocalDBError as exc:
             if db is not None:
-                # One message: either the old copy is used, or it is refused (too old).
                 kept = self._stale_or_refuse(eco, EcosystemDB(db.path), age, refresh_error=exc)
                 logger.warning("vulndb: refresh of the %s database failed (%s); using the copy from %s",
                                eco, exc, db.snapshot_utc())
@@ -1003,7 +924,6 @@ class LocalStore:
 
 
 def status(directory: Optional[Path] = None) -> List[Dict[str, Any]]:
-    """One row per ecosystem file present in the cache, damaged ones included."""
     directory = Path(directory or cache_dir())
     out = []
     for eco in ECOSYSTEMS:

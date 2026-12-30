@@ -1,8 +1,4 @@
-"""Entry point: detect the container type and run the matching checks.
-
-The analysis is offline and read-only: the input file is opened for reading,
-every archive entry is read into memory, nothing is written anywhere.
-"""
+"""Detect the package type and run its checks. Offline and read-only."""
 from __future__ import annotations
 
 import datetime as dt

@@ -12,7 +12,6 @@ from narvy.web import source_analyzer as web
 
 _RULES_DIR = os.path.join(os.path.dirname(__file__), '..', 'narvy', 'rules', 'web')
 
-# Path-exclude tokens that would silence a secret sitting in a test/fixture path.
 _TEST_PATH_EXCLUDE_TOKENS = ("test", "spec", "mock", "fixture", "conftest")
 
 
@@ -43,10 +42,8 @@ def test_python_hardcoded_credential_does_not_exclude_test_paths():
 
 
 def test_conftest_counts_as_test_path_for_downrank():
-    # conftest.py is test-support code: a secret there is surfaced but down-ranked.
     assert web._is_test_path("app/conftest.py")
     assert web._is_test_path("conftest.py")
-    # A normal source file is not a test path.
     assert not web._is_test_path("app/config.py")
     assert not web._is_test_path("src/context.py")
 
@@ -60,7 +57,6 @@ def test_secret_in_test_path_is_downranked_not_dropped():
         {"rule_id": "hardcoded-credential-assignment",
          "file_path": "fixtures/creds.js", "line": 1, "severity": "HIGH", "details": {}},
     ]
-    # The pipeline runs both passes; every test-path hit ends at LOW, none dropped.
     out = web._downweight_test_findings(web._downweight_test_secrets(findings))
     by_path = {f["file_path"]: f["severity"] for f in out}
     assert by_path["src/config.js"] == "HIGH"
@@ -71,7 +67,6 @@ def test_secret_in_test_path_is_downranked_not_dropped():
 
 import tempfile
 
-# Realistic (non-placeholder) AWS key; the documented AKIA...EXAMPLE is excluded.
 _AWS_KEY = "AKIA" + "Z7XQK9PLMN3WBVCD"  # split literal: real key shape at runtime, no push-protection hit
 
 
@@ -96,8 +91,6 @@ def test_collect_test_dir_files_targets_ignored_dirs_only():
 
 
 def test_secret_in_literal_test_dir_is_surfaced_at_low():
-    # The secret pass recovers credentials in test/ dirs (at LOW); other sinks
-    # there stay ignored.
     with tempfile.TemporaryDirectory() as root:
         _write(root, "package.json", '{"name":"x"}')
         _write(root, "src/app.js", "const a = 1;\n")
@@ -111,12 +104,10 @@ def test_secret_in_literal_test_dir_is_surfaced_at_low():
             return  # engine unavailable
         test_hits = [f for f in result["findings"] if f["file_path"].startswith(("test/", "tests/"))]
         assert test_hits, "secret in a literal test/ dir was not surfaced"
-        # Every surfaced test-path hit is a secret, at LOW, tagged.
         for f in test_hits:
             assert web._is_secret_finding(f), f["rule_id"]
             assert f["severity"] == "LOW", (f["rule_id"], f["severity"])
             assert "test/fixture path" in (f["details"].get("description") or "")
         rule_ids = {f["rule_id"] for f in test_hits}
         assert "aws-access-key-id" in rule_ids
-        # The cmd-injection sink in the same test file must NOT be surfaced.
         assert not any("exec" in r or "child-process" in r for r in rule_ids)

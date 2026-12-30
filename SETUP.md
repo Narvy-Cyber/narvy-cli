@@ -110,5 +110,5 @@ It applies to APK/AAB and IPA scans. iOS source scans leave out `Pods/` and
 | "Deep analysis INCOMPLETE" | The structural pass timed out. Raise `NARVY_ENGINE_TIMEOUT`. |
 | "engine not found" | Incomplete install: `pip install --force-reinstall narvy-cli`. |
 | APK scan fails for memory | Close other programs and retry; `narvy doctor` shows the memory available. |
-| Exit code 2 with `--fail-on` | Part of the scan did not run; the reason is printed. |
+| Exit code 2 with `--fail-on` | Part of the scan did not run; the reason is printed. What is only named as not covered (another app of the repository, code Narvy has no analyzer for, a method or a file read in part) keeps exit code 0: test `summary.scan_status` and `summary.not_covered` in the JSON report to gate on it. |
 | Exit code 4 with `--upload` | Token rejected or server unreachable. Check `NARVY_TOKEN` or run `narvy login`. |

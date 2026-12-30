@@ -1,46 +1,4 @@
-"""Backend-as-a-service access-control checks (Supabase / Firebase apps).
-
-Apps generated with AI app builders usually have no backend code to
-taint-track: the browser or the phone talks to a hosted database with a
-public key, and the only access control is a set of database policies or
-security rules committed as SQL migrations or ``*.rules`` files. This pass
-reads those files, plus the secrets such apps ship to the client and the
-server functions that spend a paid AI API or write with the admin key.
-
-Same checks, rule ids and English wording as the narvy.io source scan, so an
-uploaded result matches the platform's own scan of the same repository.
-
-Checks (one finding per file and kind, the affected objects listed):
-
-* BAAS_SUPABASE_TABLE_NO_RLS       table created in the exposed schema, Row
-                                   Level Security never enabled (or disabled)
-* BAAS_SUPABASE_POLICY_ALWAYS_TRUE policy whose USING / WITH CHECK is `true`
-                                   on a write, or on a read open to visitors
-* BAAS_SUPABASE_ROLE_SELF_UPDATE   a user may update their own row and that
-                                   row carries a privilege column (role,
-                                   is_admin, plan, credits, ...)
-* BAAS_FIREBASE_RULES_OPEN         Firestore / Storage / Realtime Database
-                                   rules that allow access with `if true`,
-                                   no condition, or the "test mode" date rule
-* BAAS_SECRET_PUBLIC_ENV           secret (service_role, AI API, payment
-                                   secret) read through a public env prefix
-                                   (VITE_, NEXT_PUBLIC_, EXPO_PUBLIC_, ...):
-                                   the bundler copies it into the app
-* BAAS_SUPABASE_SERVICE_ROLE_JWT   a Supabase JWT whose role is service_role
-                                   committed in the repository
-* BAAS_GOOGLE_KEY_PAID_API_CLIENT  Google API key used from client code to
-                                   call a paid AI API (Vision, Gemini, ...)
-* BAAS_FUNCTION_NO_AUTH            server function / API route that calls a
-                                   paid AI API or writes with the admin key
-                                   and never checks the caller
-
-Not a finding (by design, tested): the Supabase anon / publishable key and
-the Firebase web config in client code. They are public; what protects the
-data is RLS / security rules, which is what the checks above read.
-
-Pure stdlib, never raises (returns [] on any error), never executes or
-imports repository code.
-"""
+"""Access-control checks for Supabase and Firebase apps."""
 from __future__ import annotations
 
 import base64
@@ -64,10 +22,6 @@ _TEST_PATH_RE = re.compile(
     r"(?:^|/)(?:tests?|__tests__|spec|specs|e2e|fixtures?|mocks?|__mocks__|examples?|samples?|stubs?)(?:/|$)"
     r"|\.(?:test|spec)\.[jt]sx?$|_test\.(?:py|go|dart)$|(?:^|/)ci_[^/]*\.sql$",
     re.I)
-
-# ---------------------------------------------------------------------------
-# helpers
-# ---------------------------------------------------------------------------
 
 
 def _walk(root: str) -> Iterable[Tuple[str, str]]:
@@ -126,10 +80,6 @@ def _join(names: List[str], limit: int = 12) -> str:
     return ", ".join(names[:limit]) + f" (+{len(names) - limit})"
 
 
-# ---------------------------------------------------------------------------
-# Supabase SQL
-# ---------------------------------------------------------------------------
-
 _DOLLAR_RE = re.compile(r"\$([A-Za-z_]*)\$.*?\$\1\$", re.S)
 _SQL_LINE_COMMENT = re.compile(r"--[^\n]*")
 _SQL_BLOCK_COMMENT = re.compile(r"/\*.*?\*/", re.S)
@@ -175,7 +125,7 @@ def _norm_name(q: str) -> Tuple[str, str]:
 
 
 def _strip_sql(text: str) -> str:
-    """Remove comments and function bodies ($$...$$) keeping line numbers."""
+    """Remove comments and function bodies, keeping line numbers."""
     text = _SQL_BLOCK_COMMENT.sub(lambda m: _blank_keep_lines(m.group(0)), text)
     text = _SQL_LINE_COMMENT.sub(lambda m: " " * len(m.group(0)), text)
     return text
@@ -265,7 +215,7 @@ def _sql_files(root: str) -> List[Tuple[str, str, str]]:
         t = _read(full)
         if t:
             out.append((full, rel, t))
-    # migrations apply in name order; keep that order so a later ALTER wins
+    # Migrations apply in name order: a later ALTER wins.
     out.sort(key=lambda x: x[1])
     return out
 
@@ -274,8 +224,8 @@ def scan_supabase_sql(root: str) -> List[Dict[str, Any]]:
     files = _sql_files(root)
     if not files:
         return []
-    tables: Dict[str, Dict[str, Any]] = {}      # name -> {rel, line, cols, schema}
-    rls: Dict[str, str] = {}                    # name -> enable|disable
+    tables: Dict[str, Dict[str, Any]] = {}  # name -> {rel, line, cols, schema}
+    rls: Dict[str, str] = {}  # name -> enable|disable
     dropped: Set[str] = set()
     revoked: Set[str] = set()
     triggers: Set[str] = set()
@@ -283,15 +233,12 @@ def scan_supabase_sql(root: str) -> List[Dict[str, Any]]:
     policies: List[Tuple[str, int, str, str, Dict[str, Any]]] = []
     dynamic_rls = False
     for _full, rel, raw in files:
-        # per file: a Supabase path or Supabase SQL (auth.uid(), TO anon, RLS...).
-        # A project-wide "uses Supabase" gate made every migration of an
-        # unrelated monorepo backend (plain Postgres) a Supabase table.
         if not ("supabase" in rel.lower() or _SUPABASE_SQL_HINT.search(raw)):
             continue
         sql = _strip_sql(raw)
         flat = _strip_bodies(sql)
         if _DYNAMIC_RLS_RE.search(sql) and not _DYNAMIC_RLS_RE.search(flat):
-            dynamic_rls = True      # RLS enabled from a DO block / function: can't resolve statically
+            dynamic_rls = True
         for m in _CREATE_TABLE_RE.finditer(flat):
             schema, name = _norm_name(m.group(1))
             if schema not in _EXPOSED_SCHEMAS:
@@ -334,7 +281,6 @@ def scan_supabase_sql(root: str) -> List[Dict[str, Any]]:
                              _policy_parts(m.group(3))))
     findings: List[Dict[str, Any]] = []
 
-    # 1. tables without RLS -------------------------------------------------
     if not dynamic_rls:
         no_rls: Dict[str, List[Tuple[str, int]]] = {}
         disabled: Dict[str, List[Tuple[str, int]]] = {}
@@ -362,7 +308,6 @@ def scan_supabase_sql(root: str) -> List[Dict[str, Any]]:
                     "and add policies that limit every operation to the rows the signed-in user owns.",
                 ))
 
-    # 2. policies always true ------------------------------------------------
     grouped: Dict[Tuple[str, str], List[Tuple[int, str, str, str]]] = {}
     for rel, line, pname, table, p in policies:
         if p["restrictive"]:
@@ -380,12 +325,12 @@ def scan_supabase_sql(root: str) -> List[Dict[str, Any]]:
         sensitive = [c for c in cols if _SENSITIVE_COLS.search(c)]
         if write:
             if cmd == "insert" and not visitor:
-                continue        # signed-in users may add rows: normal for most apps
+                continue
             sev = "High" if cmd in ("all", "update", "delete") else "Medium"
             kind = "write"
         else:
             if not visitor and not sensitive:
-                continue        # every signed-in user reads a non-sensitive table: product choice
+                continue
             sev = "High" if sensitive else "Medium"
             kind = "read"
         who = "anon" if visitor else "authenticated"
@@ -412,25 +357,23 @@ def scan_supabase_sql(root: str) -> List[Dict[str, Any]]:
             "policy to the authenticated role, and keep public read only for data meant to be public.",
         ))
 
-    # 3. self-update of a privilege column ---------------------------------
     esc: Dict[str, List[Tuple[int, str]]] = {}
     for rel, line, pname, table, p in policies:
         if p["cmd"] not in ("update", "all") or p["restrictive"]:
             continue
         if table in triggers or table in col_grants:
-            continue        # a trigger or column grant may guard the column: can't tell statically
+            continue
         u = (p["using"] or "") + " " + (p["check"] or "")
         if not re.search(r"auth\s*\.\s*uid\s*\(\s*\)", u, re.I):
             continue
-        # the row must BE the user (profiles.id = auth.uid()), not a row the user owns
-        # (contacts.user_id = auth.uid(): a contact's "role" is a job title, not a privilege)
+        # The row must be the user, not a row the user owns.
         own_row = re.search(r"auth\s*\.\s*uid\s*\(\s*\)\s*=\s*(?:\w+\.)?\"?id\"?\b|"
                             r"\b(?:\w+\.)?\"?id\"?\s*=\s*auth\s*\.\s*uid\s*\(\s*\)", u, re.I)
         user_table = re.search(r"(?:^|_)(?:profiles?|users?|accounts?|members?|user_profiles?)$", table)
         if not (own_row or (user_table and re.search(r"\buser_id\b", u, re.I))):
             continue
         if p["check"] and re.search(r"\b(?:role|is_admin|plan|credits|tier)\b", p["check"], re.I):
-            continue        # WITH CHECK pins the privilege column
+            continue
         cols = tables.get(table, {}).get("cols", [])
         priv = [c for c in cols if _PRIV_COLS.match(c)]
         if not priv:
@@ -449,10 +392,6 @@ def scan_supabase_sql(root: str) -> List[Dict[str, Any]]:
         ))
     return findings
 
-
-# ---------------------------------------------------------------------------
-# Firebase rules
-# ---------------------------------------------------------------------------
 
 _FB_RULES_FILE = re.compile(r"(?:^|/)(?:firestore|storage)(?:\.[\w-]+)?\.rules$|(?:^|/)[\w.-]*\.rules$", re.I)
 _FB_SERVICE = re.compile(r"service\s+(?:cloud\.firestore|firebase\.storage)", re.I)
@@ -564,17 +503,12 @@ def scan_firebase_rules(root: str) -> List[Dict[str, Any]]:
     return findings
 
 
-# ---------------------------------------------------------------------------
-# Secrets that end up in the client
-# ---------------------------------------------------------------------------
-
 _PUBLIC_ENV_SECRET = re.compile(
     r"\b((?:VITE|NEXT_PUBLIC|EXPO_PUBLIC|REACT_APP|PUBLIC|NUXT_PUBLIC|GATSBY|VUE_APP)_"
     r"[A-Z0-9_]*?(?:SERVICE_ROLE|SERVICE_KEY|SECRET_KEY|SECRET|OPENAI|ANTHROPIC|CLAUDE|GEMINI|GOOGLE_AI|GROQ|MISTRAL|"
     r"DEEPSEEK|PERPLEXITY|COHERE|REPLICATE|ELEVENLABS|HUGGING|HF_TOKEN|OPENROUTER|TOGETHER|STRIPE_SK|STRIPE_SECRET|"
     r"PAYPAL_SECRET|RESEND|SENDGRID|TWILIO_AUTH|AWS_SECRET|PRIVATE_KEY)[A-Z0-9_]*)\b")
 _NOT_SECRET_NAME = re.compile(r"PUBLISHABLE|PUBLIC_KEY|ANON|_URL$|_ID$|SITE_KEY|CLIENT_ID|_ENDPOINT$|_MODEL$|_REGION$")
-# the variable must name a credential (VITE_OPENAI_MODEL, NEXT_PUBLIC_SENDGRID_SENDER_NAME are not)
 _SECRET_SUFFIX = re.compile(r"(?:KEY|SECRET|TOKEN|PASSWORD|_SK)$|SERVICE_ROLE")
 _CLIENT_EXT = (".js", ".jsx", ".ts", ".tsx", ".vue", ".svelte", ".astro", ".mjs", ".cjs", ".html")
 _ENV_FILE = re.compile(r"(?:^|/)\.env(?:\.[\w.-]+)?$|(?:^|/)(?:app\.json|app\.config\.[jt]s|eas\.json)$")
@@ -598,8 +532,7 @@ def _jwt_role(tok: str) -> Optional[str]:
         d = json.loads(base64.urlsafe_b64decode(pl.encode()))
         if not isinstance(d, dict):
             return None
-        # iss=supabase-demo: the published local-development key of the
-        # Supabase CLI / self-hosting template, valid only on a local stack.
+        # Public local-development key of the Supabase CLI.
         if str(d.get("iss") or "").lower() == "supabase-demo":
             return None
         return d.get("role")
@@ -627,25 +560,20 @@ def scan_client_secrets(root: str) -> List[Dict[str, Any]]:
         t = _read(full)
         if not t:
             continue
-        # service_role JWT anywhere in the repo (templates such as
-        # .env.example hold placeholders or the public demo key)
         for m in ([] if _env_example(low) else _JWT_RE.finditer(t)):
             if _jwt_role(m.group(0)) == "service_role":
                 jwt_hits.append((rel, _line_of(t, m.start())))
-        # secret behind a public env prefix
         if (low.endswith(_CLIENT_EXT) and not _SERVER_PATH.search(low)) or (is_env and not _env_example(low)):
             for m in _PUBLIC_ENV_SECRET.finditer(t):
                 name = m.group(1)
                 if _NOT_SECRET_NAME.search(name) or not _SECRET_SUFFIX.search(name):
                     continue
                 if is_env:
-                    # only a defined value counts (NAME=something), not a commented placeholder
                     lm = re.search(rf"^\s*(?:export\s+)?{re.escape(name)}\s*=\s*['\"]?([^\s'\"#]+)", t, re.M)
                     if not lm or re.fullmatch(r"(?:x+|your[_-].*|<.*>|changeme|todo|\.\.\.|placeholder.*)", lm.group(1),
                                               re.I):
                         continue
                 env_hits.setdefault(name, []).append((rel, _line_of(t, m.start())))
-        # Google key used against a paid AI endpoint from client code
         if low.endswith(_CLIENT_EXT + (".dart", ".swift", ".kt", ".java")) and not _SERVER_PATH.search(low):
             if re.search(r"AIza[0-9A-Za-z_\-]{35}", t) and re.search(_GOOGLE_AI_API, t):
                 km = re.search(r"AIza[0-9A-Za-z_\-]{35}", t)
@@ -679,10 +607,7 @@ def scan_client_secrets(root: str) -> List[Dict[str, Any]]:
             owasp="A02:2021",
         ))
     for rel, (line, api) in sorted(google_hits.items()):
-        # paid_api_key: secret_presentation must not call this key public-by-
-        # design; secret_presentation=1: the finding already carries its own
-        # wording and never the raw value, so the generic secret rewording
-        # ("Potential secret: ...") does not replace "calls the paid X API".
+        # Keeps its own wording through the secret pass.
         findings.append(dict(paid_api_key=True, secret_presentation=1, **_finding(
             "BAAS_GOOGLE_KEY_PAID_API_CLIENT", "High",
             "Paid AI API key in client code",
@@ -699,8 +624,6 @@ def scan_client_secrets(root: str) -> List[Dict[str, Any]]:
     return findings
 
 
-# French wording of the one finding the secret layer shows as already
-# presented (it reads *_fr on French pages). Same text as the platform.
 _FR = {
     "BAAS_GOOGLE_KEY_PAID_API_CLIENT": (
         "Clé d'API d'IA payante dans le code client",
@@ -720,10 +643,6 @@ def _stamp_fr(f: Dict[str, Any]) -> None:
     f["description_fr"] = fr[1].replace("{api}", m.group(1) if m else "Google")
     f["remediation_fr"] = fr[2]
 
-
-# ---------------------------------------------------------------------------
-# Server functions without caller check
-# ---------------------------------------------------------------------------
 
 _AI_CALL = re.compile(
     r"api\.openai\.com|api\.anthropic\.com|generativelanguage\.googleapis\.com|vision\.googleapis\.com|"
@@ -780,7 +699,6 @@ def _with_imports(full: str, text: str, depth: int = 2) -> str:
                     if os.path.isfile(cand) and os.path.abspath(cand) not in seen:
                         seen.add(os.path.abspath(cand))
                         ct = _read(cand) or ""
-                        # only the auth-relevant part of an import matters
                         out.append(ct)
                         nxt.append((cand, ct))
                         break
@@ -810,8 +728,6 @@ def scan_server_functions(root: str) -> List[Dict[str, Any]]:
         t = _read(full)
         if not t or not _HANDLER.search(t):
             continue
-        # the AI call must spend a credential the server holds (env key, service
-        # account); a "bring your own key" proxy spends the caller's own key
         ai = bool(_AI_CALL.search(t)) and bool(_SERVER_CRED.search(t))
         admin_write = bool(_ADMIN_KEY.search(t)) and bool(_DB_WRITE.search(t))
         if not (ai or admin_write):
@@ -822,7 +738,7 @@ def scan_server_functions(root: str) -> List[Dict[str, Any]]:
         m_fn = re.search(r"supabase/functions/([^/]+)/", low)
         fn_name = m_fn.group(1) if m_fn else rel
         if _WEBHOOK_NAME.search(m_fn.group(1) if m_fn else os.path.basename(rel)):
-            continue        # a webhook without signature check is a separate issue; not claimed here
+            continue
         sev = "High" if admin_write else "Medium"
         if admin_write:
             desc = (f"The endpoint {fn_name} writes to the database with the admin key but never checks who is "
@@ -848,30 +764,18 @@ def scan_server_functions(root: str) -> List[Dict[str, Any]]:
     return findings
 
 
-# ---------------------------------------------------------------------------
-# entry point
-# ---------------------------------------------------------------------------
-
-
 def scan_baas_security(root_path: str, project_root: Optional[str] = None) -> List[Dict[str, Any]]:
-    """Run every check under ``root_path``. Never raises."""
     out: List[Dict[str, Any]] = []
     for fn in (scan_supabase_sql, scan_firebase_rules, scan_client_secrets, scan_server_functions):
         try:
             out.extend(fn(root_path))
-        except Exception as e:  # noqa: BLE001 - one broken check never hides the others
+        except Exception as e:  # noqa: BLE001
             logger.warning("baas_security.%s failed: %s", fn.__name__, e)
     if out:
         logger.info("baas_security: %d findings", len(out))
     return out
 
 
-# ---------------------------------------------------------------------------
-# CLI finding shape
-# ---------------------------------------------------------------------------
-
-# Every rule of this pass (id, title, severity of its strongest case), for the
-# SARIF rule table and the "rules executed" count.
 RULES: Tuple[Tuple[str, str, str, str], ...] = (
     ("BAAS_SUPABASE_TABLE_NO_RLS", "Database tables readable and writable by anyone (Row Level Security off)",
      "HIGH", "CWE-284"),
@@ -888,13 +792,10 @@ RULES: Tuple[Tuple[str, str, str, str], ...] = (
 )
 ENGINE = "baas"
 
-# Keys a presented finding keeps at the top level (secret layer, JSON output).
 _PRESENTED_KEYS = ("secret_presentation", "paid_api_key", "title_fr", "description_fr", "remediation_fr")
 
 
 def to_cli_finding(f: Dict[str, Any]) -> Dict[str, Any]:
-    """One finding of this module in the CLI shape (details nested, severity
-    upper-case)."""
     out: Dict[str, Any] = {
         "rule_id": f["rule_id"],
         "file_path": f["file"],
@@ -915,7 +816,6 @@ def to_cli_finding(f: Dict[str, Any]) -> Dict[str, Any]:
         if k in f:
             out[k] = f[k]
     if f.get("secret_presentation"):
-        # the secret layer reads these at the top level on a presented finding
         out["title"] = f["title"]
         out["description"] = f["description"]
         out["remediation"] = f["remediation"]
@@ -929,9 +829,8 @@ def rule_defs() -> List[Dict[str, Any]]:
 
 
 def scan(root: str) -> List[Dict[str, Any]]:
-    """CLI findings of every check under ``root``. Never raises."""
     try:
         return [to_cli_finding(f) for f in scan_baas_security(root)]
-    except Exception as e:  # noqa: BLE001 - this pass never stops a scan
+    except Exception as e:  # noqa: BLE001
         logger.warning("baas_security failed: %s", e)
         return []

@@ -1,10 +1,4 @@
-"""1.3.21: --baseline, .narvyignore and `-o html`.
-
-A CI gate on an existing project must fail only on new findings, a line shift
-must not make a finding new, an accepted finding needs a written reason and
-stays visible, and the HTML report is safe to hand over (escaped, masked,
-relative paths, coverage gaps stated).
-"""
+"""--baseline, .narvyignore and `-o html`."""
 import argparse
 import copy
 import io
@@ -47,7 +41,7 @@ def env(monkeypatch, tmp_path):
     monkeypatch.setattr(cli_main, "_on_free_tier", lambda: False)
     monkeypatch.setattr(cli_main.app_inventory, "one_app_plan", lambda *a, **k: {})
     monkeypatch.setattr(cli_main.baas_security, "scan", lambda *a, **k: [])
-    monkeypatch.setattr(cli_main.web_source_analyzer, "detect_premium_frameworks", lambda *a, **k: {})
+    monkeypatch.setattr(cli_main.web_source_analyzer, "detect_online_checks", lambda *a, **k: {})
     target = tmp_path / "shop"
     (target / "src").mkdir(parents=True)
     (target / "src" / "app.js").write_text(SRC_V1)
@@ -77,8 +71,6 @@ def _write_report(env, name="base.json"):
     assert env["run"](output="json", file=str(out)) == 0
     return out
 
-
-# ------------------------------------------------------------------ baseline
 
 def test_unchanged_findings_do_not_fail_only_new_ones_do(env):
     env["findings"] = [_f("eval-non-literal", 3), _f("weak-hash", 4)]
@@ -243,8 +235,6 @@ def test_cli_parser_accepts_the_new_flags():
     assert ".narvy-baseline.json" in out
 
 
-# --------------------------------------------------------------- ignore file
-
 def test_ignore_file_entry_needs_a_reason(env):
     (env["target"] / ".narvyignore").write_text("# comment\n\nweak-hash src/app.js\n")
     env["findings"] = [_f("weak-hash", 4)]
@@ -308,8 +298,6 @@ def test_glob_semantics():
     assert not bl.IgnoreEntry("r1", "**", "r", 1).matches("r2", "any/where.txt")
 
 
-# ------------------------------------------------------------------- paths
-
 def test_json_never_carries_an_absolute_local_path(env):
     target = env["target"]
     env["findings"] = [_f("eval-non-literal", 3, path=str(target / "src" / "app.js")),
@@ -336,8 +324,6 @@ def test_report_path_rules(tmp_path):
     assert bl.report_path("/elsewhere/c.js", str(root)) == "c.js"
     assert bl.report_path(None, str(root)) == ""
 
-
-# -------------------------------------------------------------------- html
 
 def _html(env, **kw):
     out = env["tmp"] / "report.html"
@@ -373,7 +359,6 @@ def test_html_has_title_target_date_version_and_counts(env):
     assert "Security report: shop" in page
     assert cli_main.__version__ in page
     assert "Date: 20" in page
-    # findings sorted by severity
     assert page.index("a description") < page.index("c description") < page.index("b description")
     assert "fix it" in page
 
@@ -438,8 +423,6 @@ def test_html_to_stdout(env, capsys):
     assert env["run"](output="html", file="-") == 0
     assert capsys.readouterr().out.lstrip().lower().startswith("<!doctype html>")
 
-
-# --------------------------------------------------------------- ci templates
 
 @pytest.mark.parametrize("name", ["github.yml", "gitlab.yml"])
 def test_ci_templates_show_baseline_usage_commented(name):

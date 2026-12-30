@@ -37,8 +37,6 @@ class FakeRun:
         return Probe(1, "")
 
 
-# --- parse_listeners ---
-
 def test_parse_listeners_ss_and_netstat():
     ok = True
     ss = ('LISTEN 0 511 0.0.0.0:6379 0.0.0.0:* users:(("redis-server",pid=1,fd=6))\n'
@@ -62,8 +60,6 @@ def test_parse_listeners_ss_and_netstat():
     return ok
 
 
-# --- Check 1: secrets on disk ---
-
 def test_secrets_on_disk_positive_and_fp_guard():
     ok = True
     run = FakeRun([
@@ -85,14 +81,11 @@ def test_secrets_on_disk_positive_and_fp_guard():
     ok &= _check("control id is narvy.host.secrets_on_disk",
                  all(x["control_id"] == "narvy.host.secrets_on_disk" for x in f))
 
-    # Hardened host: find returns nothing (all files 0600) -> zero findings.
     run2 = FakeRun([("-perm /004", "", 0)])
     ok &= _check("FP guard: no world-readable secrets -> no findings",
                  check_secrets_on_disk(run2) == [])
     return ok
 
-
-# --- Check 2: unauthenticated data services ---
 
 def test_unauth_data_services_positive():
     ok = True
@@ -117,7 +110,6 @@ def test_unauth_data_services_positive():
 
 def test_unauth_data_services_fp_guards():
     ok = True
-    # (a) loopback-only bind -> never probed, never flagged.
     run_lb = FakeRun([
         ("ss -H -tlnp", "LISTEN 0 511 127.0.0.1:6379 0.0.0.0:*\n", 0),
         ("/dev/tcp/127.0.0.1/6379", "+PONG\r\n", 0),
@@ -125,7 +117,6 @@ def test_unauth_data_services_fp_guards():
     ok &= _check("FP guard: loopback redis not flagged",
                  check_unauth_data_services(run_lb) == [])
 
-    # (b) exposed but password-protected -> NOAUTH reply -> not flagged.
     run_auth = FakeRun([
         ("ss -H -tlnp", "LISTEN 0 511 0.0.0.0:6379 0.0.0.0:*\n", 0),
         ("/dev/tcp/127.0.0.1/6379", "-NOAUTH Authentication required.\r\n", 0),
@@ -133,7 +124,6 @@ def test_unauth_data_services_fp_guards():
     ok &= _check("FP guard: authenticated redis not flagged",
                  check_unauth_data_services(run_auth) == [])
 
-    # (c) exposed, secured ES (401) -> not flagged.
     run_es = FakeRun([
         ("ss -H -tlnp", "LISTEN 0 128 0.0.0.0:9200 0.0.0.0:*\n", 0),
         ("127.0.0.1:9200/_cluster/health", "401", 0),
@@ -141,7 +131,6 @@ def test_unauth_data_services_fp_guards():
     ok &= _check("FP guard: secured ES (401) not flagged",
                  check_unauth_data_services(run_es) == [])
 
-    # (d) mongo config WITH authorization enabled -> not flagged.
     run_mongo = FakeRun([
         ("ss -H -tlnp", "LISTEN 0 128 0.0.0.0:27017 0.0.0.0:*\n", 0),
         ("cat /etc/mongod.conf",
@@ -155,20 +144,16 @@ def test_unauth_data_services_fp_guards():
 def test_postgres_trust_guard():
     ok = True
     ss = "LISTEN 0 128 0.0.0.0:5432 0.0.0.0:*\n"
-    # non-local trust rule -> flagged.
     hba_bad = "host all all 0.0.0.0/0 trust\nlocal all all peer\n"
     run = FakeRun([("ss -H -tlnp", ss, 0), ("pg_hba.conf", hba_bad, 0)])
     ok &= _check("postgres non-local trust flagged",
                  len(check_unauth_data_services(run)) == 1)
-    # only loopback trust -> not flagged.
     hba_ok = "host all all 127.0.0.1/32 trust\nhost all all 0.0.0.0/0 scram-sha-256\n"
     run2 = FakeRun([("ss -H -tlnp", ss, 0), ("pg_hba.conf", hba_ok, 0)])
     ok &= _check("FP guard: loopback-only trust not flagged",
                  check_unauth_data_services(run2) == [])
     return ok
 
-
-# --- Check 3: IMDS exposure ---
 
 def test_imds_exposure_positive_and_guard():
     ok = True
@@ -182,7 +167,6 @@ def test_imds_exposure_positive_and_guard():
     ok &= _check("role name surfaced in description",
                  f and "narvy-app-role" in f[0]["description"])
 
-    # IMDSv2 enforced: token-less GET returns 401, GCP absent -> no finding.
     run2 = FakeRun([
         ("169.254.169.254/latest/meta-data/", "401", 0),
         ("metadata.google.internal", "000", 0),
@@ -190,14 +174,11 @@ def test_imds_exposure_positive_and_guard():
     ok &= _check("FP guard: IMDSv2 enforced (401) -> no finding",
                  check_imds_exposure(run2) == [])
 
-    # Non-cloud host: endpoint unroutable, curl yields no code -> no finding.
     run3 = FakeRun([])
     ok &= _check("FP guard: non-cloud host -> no finding",
                  check_imds_exposure(run3) == [])
     return ok
 
-
-# --- Check 4: container posture ---
 
 def test_container_posture_positive():
     ok = True
@@ -225,7 +206,6 @@ def test_container_posture_positive():
 
 def test_container_posture_fp_guards():
     ok = True
-    # Normal socket 660 root:docker, no tcp daemon, no containers -> nothing.
     run = FakeRun([
         ("stat -c", "660 root docker\n", 0),
         ("ss -H -tlnp", "LISTEN 0 128 127.0.0.1:22 0.0.0.0:*\n", 0),
@@ -235,8 +215,6 @@ def test_container_posture_fp_guards():
                  check_container_posture(run) == [])
     return ok
 
-
-# --- Check 5: exposed VCS / artifacts in web root ---
 
 def test_exposed_vcs_web_root_positive():
     ok = True
@@ -260,7 +238,6 @@ def test_exposed_vcs_web_root_positive():
 
 def test_exposed_vcs_web_root_fp_guards():
     ok = True
-    # Web root exists but no git repo and no artifacts -> nothing.
     run = FakeRun([
         ("grep -rhoE '^[[:space:]]*root", "root /var/www/html;\n", 0),
         ("for d in", "/var/www/html\n", 0),
@@ -272,8 +249,6 @@ def test_exposed_vcs_web_root_fp_guards():
     return ok
 
 
-# --- run_checks resilience and counts ---
-
 def test_run_checks_isolates_failures():
     ok = True
 
@@ -281,7 +256,6 @@ def test_run_checks_isolates_failures():
         def __call__(self, cmd):
             raise RuntimeError("transport exploded")
 
-    # A runner that raises inside every probe must not raise out of run_checks.
     try:
         out = run_checks(Boom())
         ok &= _check("run_checks swallows per-check failures", out == [])
@@ -290,8 +264,6 @@ def test_run_checks_isolates_failures():
     ok &= _check("exactly 5 Narvy host checks", NARVY_HOST_CHECK_COUNT == 5)
     return ok
 
-
-# --- Host audit findings ---
 
 def test_auditor_findings_carry_no_reference_link():
     ok = True

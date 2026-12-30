@@ -1,14 +1,4 @@
-"""Cross-platform install check for the built wheel (used by .github/workflows/platform.yml).
-
-Runs the installed CLI the way a new user does (`python -m narvy`, and the
-`narvy` launcher by its full path since a user install is off PATH), on:
-  - a web source repo with known issues, a non-cp1252 character in a flagged
-    line, a berry yarn.lock and two versions of one package;
-  - a real APK whose file name and directory contain spaces;
-  - the same APK from a non-ASCII folder with ~1.1 GB of free memory simulated
-    (the reported laptop that 1.1.3-1.1.5 refused);
-and asserts on the SARIF/JSON content, not just the exit code.
-"""
+"""Cross-platform install check for the built wheel (used by .github/workflows/platform.yml)."""
 from __future__ import annotations
 
 import hashlib
@@ -37,10 +27,7 @@ def check(cond, what):
 def run(args, **kw):
     print("$ " + " ".join(args), flush=True)
     env = dict(os.environ, NARVY_TELEMETRY="0", **kw.pop("env", {}))
-    # PYTHONIOENCODING is for this harness's own prints (set in the workflow);
-    # the CLI must handle the console code page by itself, as for a real user.
     env.pop("PYTHONIOENCODING", None)
-    # Decode as the real user console would NOT: bytes, so a crash is visible here.
     p = subprocess.run(args, capture_output=True, env=env, timeout=kw.pop("timeout", 1800), **kw)
     out = p.stdout.decode("utf-8", "replace")
     err = p.stderr.decode("utf-8", "replace")
@@ -69,7 +56,6 @@ def make_source_repo(root):
         f.write("flask==0.12\n")
     with open(os.path.join(root, "package.json"), "w", encoding="utf-8") as f:
         f.write('{"name": "app", "dependencies": {"minimist": "^1.2.0"}}\n')
-    # yarn berry lockfile, CRLF like a Windows checkout with autocrlf.
     berry = (
         "__metadata:\n  version: 8\n  cacheKey: 10c0\n\n"
         '"minimist@npm:0.0.8":\n  version: 0.0.8\n  resolution: "minimist@npm:0.0.8"\n'
@@ -95,13 +81,7 @@ def launcher_path():
 
 
 def strip_launcher_dirs_from_path():
-    """Drop every PATH entry holding a `narvy` launcher, for this process and its children.
-
-    Hosted runners already put the user Scripts/bin dir on PATH (~/.local/bin on
-    Linux, %APPDATA%\\Python\\Python3xx\\Scripts on Windows); a new user's
-    shell does not. Removing it here makes every scan below run without it,
-    engine included, which sits in the same directory.
-    """
+    """Drop every PATH entry holding a `narvy` launcher, for this process and its children."""
     names = ("narvy.exe", "narvy") if os.name == "nt" else ("narvy",)
     kept, dropped = [], []
     for entry in os.environ.get("PATH", "").split(os.pathsep):
@@ -117,8 +97,6 @@ def strip_launcher_dirs_from_path():
 
 
 def main():
-    # The Windows runner console is cp1252: CLI output echoed here holds
-    # characters it cannot encode, and a print must never fail the job.
     for stream in (sys.stdout, sys.stderr):
         try:
             stream.reconfigure(encoding="utf-8", errors="replace")
@@ -136,15 +114,12 @@ def main():
     if exe:
         rc, out, _ = run([exe, "--version"])
         check(rc == 0, "narvy launcher by full path runs")
-    # Harness precondition, not a product check: the scans below must run the
-    # way they do for a new user, with the launcher directory off PATH.
     check(shutil.which("narvy") is None, "harness: user Scripts dir is off PATH (the new-user situation)")
 
     rc, out, err = run([py, "-m", "narvy", "doctor"])
     print(out[-3000:])
     print(err[-3000:])
 
-    # --- source repo ------------------------------------------------------
     src = os.path.join(work, "my repo")
     make_source_repo(src)
     sarif_path = os.path.join(work, "out dir", "results file.sarif")
@@ -177,21 +152,16 @@ def main():
                 sca.add("1.2.5")
     check(sca == {"0.0.8", "1.2.5"}, f"SCA: both minimist versions from the berry lock reported ({sorted(sca)})")
 
-    # Console output through a pipe: the Windows cp1252 path, with a non-cp1252 snippet.
     rc, out, err = run([py, "-m", "narvy", "scan", src])
     check(rc == 0 and "Unexpected error" not in err and "UnicodeEncodeError" not in err,
           "console output through a pipe does not crash on a non-cp1252 snippet")
 
-    # --- APK with spaces --------------------------------------------------
     apk_dir = os.path.join(work, "My Apps")
     os.makedirs(apk_dir, exist_ok=True)
     apk = os.path.join(apk_dir, "Insecure Bank v1.3.7.apk")
     urllib.request.urlretrieve(APK_URL, apk)
     with open(apk, "rb") as f:
         check(hashlib.sha256(f.read()).hexdigest() == APK_SHA256, "APK download checksum")
-    # The decompiler and the JRE go to ~/.narvy/tools: on Windows put that home under a
-    # path with a space, the case where `cmd /c decompiler.bat` used to break.
-    # (Windows only: on POSIX, HOME also moves the pip --user site.)
     home_env = {}
     if os.name == "nt":
         home = os.path.join(work, "Jean Dupont")
@@ -201,14 +171,11 @@ def main():
     rc, out, err = run([py, "-m", "narvy", "scan", apk, "--max-mem", "3g", "--output", "sarif",
                         "--file", apk_sarif], env=home_env, timeout=3000)
     if rc == 0:
-        # Printed on success too: the structural-pass status line is the first
-        # thing to read when a rule family goes missing on one platform.
         print(out[-3000:])
         print(err[-6000:])
     check(rc == 0, "APK scan exit 0")
     flat = " ".join((out + err).split())
     check("Deep analysis INCOMPLETE" not in flat and "structural pass is time-bounded" not in flat
-          and "structural pass runs to completion on the hosted engine" not in flat
           and "structural pass failed" not in flat,
           "APK: structural pass reported complete")
     apk_rules = set()
@@ -223,10 +190,6 @@ def main():
     check("AND-CONF-001" in apk_rules, "APK: manifest check ran")
     check("android-webview-js-enabled" in apk_rules, "APK: engine pass over decompiler output ran")
 
-    # --- the reported low-memory laptop -------------------------------------
-    # 1.1.3-1.1.5 refused this 6.5k-class app when ~1.1 GB was free ("--max-mem 4g
-    # asks the decompiler for 4.0 GB ..."). It must run with a heap that fits, through the
-    # real decompiler.bat on Windows, from a non-ASCII folder, with the default --max-mem.
     uni_dir = os.path.join(work, "Données été")
     os.makedirs(uni_dir, exist_ok=True)
     uni_apk = os.path.join(uni_dir, "appli é.apk")
@@ -234,7 +197,6 @@ def main():
     lm_json = os.path.join(work, "out dir", "low memory.json")
     rc, out, err = run([py, "-m", "narvy", "scan", uni_apk, "-o", "json", "-f", lm_json],
                        env=dict(home_env, NARVY_ASSUME_AVAILABLE_MB="1126"), timeout=3000)
-    # rich colours numbers even through a pipe: strip ANSI before matching.
     flat = " ".join(re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", out + err).split())
     print(flat[-1500:])
     check(rc == 0, "low memory (1.1 GB free): APK scan exit 0")
@@ -249,8 +211,6 @@ def main():
             n_lm = len(json.load(f).get("findings", []))
     check(n_lm >= 15, f"low memory: same findings as a roomy run (>= 15), got {n_lm}")
 
-    # Another drive letter: the app on the workspace drive (D: on hosted Windows
-    # runners), temp dir, home and cwd on C:.
     ws = os.environ.get("GITHUB_WORKSPACE", "")
     if os.name == "nt" and ws and os.path.splitdrive(ws)[0].upper() != os.path.splitdrive(work)[0].upper():
         other = os.path.join(ws, "narvy other drive")

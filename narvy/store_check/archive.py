@@ -1,17 +1,12 @@
-"""In-memory access to ZIP based containers (APK, AAB, APKS/XAPK/APKM, IPA).
-
-Nothing is extracted to disk: entries are read into memory on demand, with
-size limits so a hostile archive (zip bomb) cannot exhaust memory.
-"""
+"""Read ZIP packages in memory, with size limits."""
 from __future__ import annotations
 
 import io
 import zipfile
 from typing import Dict, Iterator, List, Optional
 
-# Hard caps. A single entry above MAX_ENTRY_BYTES is never inflated.
-MAX_ENTRY_BYTES = 1024 * 1024 * 1024  # 1 GiB (large iOS executables exist)
-MAX_RATIO = 200  # uncompressed / compressed, beyond this we refuse to inflate
+MAX_ENTRY_BYTES = 1024 * 1024 * 1024  # 1 GiB
+MAX_RATIO = 200  # uncompressed / compressed
 
 
 class ArchiveError(Exception):
@@ -23,8 +18,6 @@ class EntryTooLarge(ArchiveError):
 
 
 class Archive:
-    """Thin wrapper over ``zipfile.ZipFile`` with safe reads."""
-
     def __init__(self, source, label: str = "") -> None:
         self.label = label
         try:
@@ -33,8 +26,7 @@ class Archive:
             raise ArchiveError(f"not a valid ZIP container: {exc}") from exc
         self._infos: Dict[str, zipfile.ZipInfo] = {}
         for info in self._zf.infolist():
-            # Keep the first occurrence of a duplicated name, like Android's
-            # installer and Apple's tooling would reject or ignore duplicates.
+            # Keep the first of two entries with the same name.
             self._infos.setdefault(info.filename, info)
 
     @classmethod
@@ -78,11 +70,7 @@ class Archive:
             return fh.read(n)
 
     def data_offset(self, name: str) -> Optional[int]:
-        """Absolute offset of the entry's data inside the archive file.
-
-        Computed from the local file header (its extra field can differ from the
-        central directory one), exactly like ``zipalign -c`` does.
-        """
+        """From the local header: its extra field can differ from the central directory."""
         info = self._infos[name]
         fp = self._zf.fp
         if fp is None:

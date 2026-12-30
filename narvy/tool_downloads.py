@@ -1,25 +1,4 @@
-"""Download a pinned tool archive, check its SHA-256, then install it.
-
-Every archive the CLI fetches and runs (decompiler, the Java runtime, web engine) is
-pinned here to one exact version and one SHA-256 per platform. The hash is
-checked on the downloaded file BEFORE anything is extracted. A mismatch is a
-hard error: nothing is installed, the partial file is deleted, and there is no
-fallback to an unchecked copy.
-
-How the hashes were recorded: each artifact below was downloaded from the
-official release URL it names and hashed. For the Java runtime (the publisher
-publishes `<file>.sha256.txt`) and web engine (`web_engine_<v>_checksums.txt`) the
-hash also matches the upstream checksum file. decompiler publishes no checksum for
-1.5.0; its hash is the one of the release asset as downloaded.
-
-Bumping a version means re-downloading every platform's artifact, checking it
-against the upstream checksum file when there is one, and replacing the hash.
-
-An install directory is used only once it carries a marker naming the pinned
-archive hash, written after a verified extraction. An install left by an
-older CLI without that marker is accepted only when the files that actually
-run (`install_check`) match their pinned hashes; otherwise it is reinstalled.
-"""
+"""Download a pinned tool, check its SHA-256, then install it."""
 
 from __future__ import annotations
 
@@ -40,6 +19,7 @@ from typing import Callable, Dict, Optional
 
 import requests
 
+from narvy.proc import stopping
 from narvy.useragent import with_ua
 
 logger = logging.getLogger(__name__)
@@ -48,22 +28,21 @@ MARKER = ".narvy-verified"
 
 
 class ChecksumMismatch(RuntimeError):
-    """The downloaded archive does not match its pinned SHA-256."""
+    pass
 
 
 class NoPinnedArtifact(RuntimeError):
-    """No pinned artifact exists for this operating system and CPU."""
+    pass
 
 
 @dataclass(frozen=True)
 class Artifact:
-    tool: str            # human name, e.g. "decompiler 1.5.0"
+    tool: str
     url: str
     sha256: str
-    size: int            # bytes, as published
+    size: int  # bytes
     kind: str            # "zip" or "tar.gz"
-    # relative path inside the install dir -> sha256, for adopting an
-    # install left by an older CLI that wrote no marker.
+    # path -> sha256, for an install without a marker.
     install_check: Dict[str, str] = field(default_factory=dict)
 
     @property
@@ -97,10 +76,7 @@ def _write_marker(home: str, art: Artifact) -> None:
 
 
 def adopt_legacy_install(home: str, art: Artifact) -> bool:
-    """True when `home` was installed by an older CLI and its files match the pins.
-
-    Writes the marker on success, so the check runs once.
-    """
+    """True when the files of an unmarked install match the pins."""
     if not art.install_check or not os.path.isdir(home):
         return False
     for rel, want in art.install_check.items():
@@ -129,10 +105,12 @@ def _download_to(art: Artifact, part_path: str, timeout: int,
     with requests.get(art.url, stream=True, timeout=timeout, allow_redirects=True,
                       headers=with_ua()) as resp:
         if resp.status_code >= 400:
-            # Not raise_for_status(): its message carries the download URL.
+            # Not raise_for_status(): its message holds the URL.
             raise requests.HTTPError("%s download: HTTP %d" % (art.tool, resp.status_code), response=resp)
         with open(part_path, "wb") as fh:
             for chunk in resp.iter_content(chunk_size=1 << 20):
+                if stopping():  # Ctrl-C reaches the main thread only
+                    raise KeyboardInterrupt()
                 fh.write(chunk)
                 h.update(chunk)
                 got += len(chunk)
@@ -156,14 +134,10 @@ def _extract(archive: str, kind: str, dest: str) -> None:
     with tarfile.open(archive) as t:
         members = t.getmembers()
         _check_tar_members(members, dest)
-        # Not the "data" filter: on Python 3.10.12 / 3.11.4 (Ubuntu 22.04's
-        # python3) it resolves relative symlinks against the wrong directory
-        # (CPython gh-107845) and refuses the Java runtime JRE's legal/ links. The
-        # archive is hash-verified and _check_tar_members already refused
-        # anything leaving `dest`; "tar" also strips setuid bits.
+        # Not "data": some Python 3.10 and 3.11 releases refuse valid links (gh-107845).
         if hasattr(tarfile, "tar_filter"):
             t.extractall(dest, members=members, filter="tar")
-        else:  # pragma: no cover - Python without extraction filters
+        else:  # pragma: no cover
             t.extractall(dest, members=members)
 
 
@@ -180,11 +154,7 @@ def _name_key(rel: str) -> str:
 
 
 def _walk(path: str, is_link, final_may_be_link: bool) -> None:
-    """Walk `path` (relative to the install dir) one component at a time, the
-    way the kernel resolves it. Raise when it leaves the install dir or when a
-    component that is a symbolic link is crossed: a ".." after a link climbs
-    from the link's target, not from its name, so a lexical normpath cannot be
-    trusted past it."""
+    """One component at a time: a ".." after a link climbs from the link's target."""
     stack = []
     comps = [c for c in path.replace("\\", "/").split("/")]
     for i, comp in enumerate(comps):
@@ -202,25 +172,14 @@ def _walk(path: str, is_link, final_may_be_link: bool) -> None:
 
 
 def _check_tar_members(members, dest: Optional[str] = None) -> None:
-    """Refuse an archive whose entries or links could land outside the install dir.
-
-    * Hard links are refused (none of the pinned archives has one).
-    * No entry path and no symbolic-link target may go through a symbolic
-      link, whether the link is in the archive (listed before or after) or
-      already on disk under `dest`; a link target may not be a link either.
-      Chains such as `a -> .`, `a/b -> ..`, `b/evil`, or `x1 -> a/..`,
-      `x2 -> x1/..` would otherwise reach outside `dest` while each link,
-      read on its own, looks local.
-    """
+    """Refuse entries and links that could land outside `dest`, chains of links included."""
     for m in members:
-        # A backslash is a plain character on Linux ("x\\y" is one name) but a
-        # separator on Windows: the same link would resolve differently.
+        # On Windows a backslash is a separator.
         if "\\" in m.name or (m.issym() and "\\" in m.linkname):
             raise RuntimeError("archive entry %r has a backslash in its name or link target"
                                % m.name)
 
-    # Case- and normalization-insensitive (APFS, NTFS): "A" and "a", or NFC and
-    # NFD spellings, are the same file there.
+    # On APFS and NTFS, "A" and "a" are the same file.
     links = {_name_key(posixpath.normpath(m.name)) for m in members if m.issym()}
 
     def is_link(rel: str) -> bool:
@@ -254,13 +213,7 @@ def _check_tar_members(members, dest: Optional[str] = None) -> None:
 def install(art: Artifact, home: str, timeout: int = 180,
             notify: Optional[Callable[[str], None]] = None,
             post_extract: Optional[Callable[[str], None]] = None) -> str:
-    """Download `art`, check its SHA-256, extract it to `home` atomically.
-
-    `post_extract(staging_dir)` runs on the extracted tree before it is moved
-    into place (chmod, layout checks); raising there aborts the install.
-    Returns `home`. Raises ChecksumMismatch, requests.RequestException,
-    OSError or RuntimeError; on any of them `home` is left as it was.
-    """
+    """Atomic: on any error `home` is left as it was."""
     parent = os.path.dirname(home)
     os.makedirs(parent, exist_ok=True)
     t0 = time.time()
@@ -273,8 +226,7 @@ def install(art: Artifact, home: str, timeout: int = 180,
     try:
         _download_to(art, part, timeout, notify)
         staging = tempfile.mkdtemp(prefix=".inst-", dir=parent)
-        # mkdtemp is 0700; tools dirs were 0755 before. Not via os.umask():
-        # changing it is process-wide and two installs run in parallel.
+        # mkdtemp gives 0700. Not umask: it is shared by the threads.
         os.chmod(staging, 0o755)
         _extract(part, art.kind, staging)
         if post_extract:
@@ -292,7 +244,7 @@ def install(art: Artifact, home: str, timeout: int = 180,
             if old and not os.path.exists(home):
                 os.replace(old, home)
                 old = None
-            # Another scan finished the same verified install first: use it.
+            # Another scan finished the same install first.
             if not marker_ok(home, art):
                 raise
         if old:

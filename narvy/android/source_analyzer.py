@@ -1,4 +1,4 @@
-"""Android source (Gradle/Java/Kotlin) SAST. Entry point: analyze_source()."""
+"""Android source (Gradle, Java, Kotlin) checks."""
 from __future__ import annotations
 
 import os
@@ -7,7 +7,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from narvy.rule_engine import load_rules_from_dir, run_rules_on_file
 from narvy.pathnorm import canonical_path
-from narvy.production_source import register_gradle_variants, scope_view, source_set_of
+from narvy.production_source import debug_source_set, register_gradle_variants, scope_view, source_set_of
 from narvy import code_engine
 from narvy import crypto_taint_lite
 from narvy.scope_config import ScopeConfig
@@ -25,7 +25,6 @@ _MANIFEST_FILENAME = "AndroidManifest.xml"
 _GRADLE_BUILD_FILENAMES = ("build.gradle.kts", "build.gradle")
 _SRC_CODE_EXTS = (".java", ".kt")
 
-# Build output, tool caches and VCS dirs, pruned from every walk here.
 _SKIP_DIR_NAMES = frozenset({
     "build", ".gradle", ".idea", ".git", "out", ".cxx", "node_modules",
     ".vscode", ".vs", "captures",
@@ -34,7 +33,6 @@ _SKIP_DIR_NAMES = frozenset({
 _NAMESPACE_RE = re.compile(r'\bnamespace\s*=?\s*["\']([\w.]+)["\']')
 _APPLICATION_ID_RE = re.compile(r'\bapplicationId\s*=?\s*["\']([\w.]+)["\']')
 
-# Name-based hardcoded-secret rules prone to preference-key / type-name echoes.
 _SECRET_NAME_RULE_IDS = frozenset({
     "AND-S-001", "AND-S-002", "AND-S-010",
     "android-hardcoded-credential-java", "android-hardcoded-credential-kotlin",
@@ -43,11 +41,9 @@ _TYPE_DECL_RE = re.compile(r'\b(?:class|interface|object|enum)\b\s+[A-Za-z_]')
 _QUOTED_RE = re.compile(r'"([^"\n]*)"')
 _IDENT_VALUE_RE = re.compile(r'^[a-z][a-z0-9_]*$')
 _LHS_NAME_RE = re.compile(r'([A-Za-z_][A-Za-z0-9_]*)\s*(?::[^=\n]*)?=\s*"')
-# Preference-key constant naming (KEY_.../PREF_...): its value is a settings-store
-# key string, not a secret.
+# KEY_... and PREF_... constants hold setting names, not secrets.
 _PREFKEY_CONST_RE = re.compile(r'^(?:KEY|PREF|PREFS|PREFERENCE|SETTING|SETTINGS)_', re.IGNORECASE)
 
-# Test / fixture locations where a headline CRITICAL/HIGH is usually a fixture.
 _TEST_PATH_FRAGMENTS = (
     "/test/", "/tests/", "/androidtest/", "/__tests__/", "/spec/", "/specs/",
     "/fixtures/", "/fixture/", "/testdata/", "/mocks/", "/__mocks__/",
@@ -71,7 +67,6 @@ def _line_text(source_dir: str, rel_path: str, line: int) -> str:
 
 
 def _is_prefkey_echo_or_typename(line: str) -> bool:
-    """A preference-key-name literal echoing its constant, or a class/type name - not a real secret."""
     if '"' not in line and _TYPE_DECL_RE.search(line):
         return True
     m = _QUOTED_RE.search(line)
@@ -84,13 +79,10 @@ def _is_prefkey_echo_or_typename(line: str) -> bool:
     if not lhs:
         return False
     name = lhs.group(1)
-    # The value just echoes the constant name, or it's a KEY_*/PREF_* settings key
-    # (e.g. KEY_SECRET_TOKEN = "secret_token_pref").
     return val.lower() in name.lower() or bool(_PREFKEY_CONST_RE.match(name))
 
 
 def _has_no_string_literal_rhs(line: str) -> bool:
-    """True when a name-based secret match is assigned from a call or identifier, not a literal."""
     return not _QUOTED_RE.search(line)
 
 
@@ -106,11 +98,6 @@ def _drop_prefkey_echo_secrets(source_dir: str, findings: List[Dict[str, Any]]) 
 
 
 def _is_test_path(rel_path: str) -> bool:
-    # Read without the app's own package folders below a production source
-    # root: com/acme/test/ and com/acme/fixtures/ are packages; src/test/ and
-    # src/androidTest/ still match (narvy/production_source).
-    # A known test source set or an undeclared <x>Test set (src/loadTest/
-    # with no such flavor / build type) is lowered, never removed.
     if source_set_of(rel_path) in ("test", "hidden"):
         return True
     p = "/" + scope_view(rel_path).replace("\\", "/").lstrip("/")
@@ -120,7 +107,7 @@ def _is_test_path(rel_path: str) -> bool:
 
 
 def _downrank_test_findings(findings: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """Lower (never drop) CRITICAL/HIGH/MEDIUM findings in test/fixture paths to LOW and tag them."""
+    """Lower findings in test paths to LOW, never drop them."""
     note = (
         " [Narvy: this hit is in a test/fixture path, where such code is usually a "
         "fixture rather than shipped app code, so severity is lowered - confirm it "
@@ -134,7 +121,19 @@ def _downrank_test_findings(findings: List[Dict[str, Any]]) -> List[Dict[str, An
                 details["description"] = (details.get("description") or "") + note
     return findings
 
-# A module may use either source-root name, or both.
+
+def _name_debug_source_set(source_dir: str, findings: List[Dict[str, Any]]) -> None:
+    for f in findings:
+        if f.get("rule_id") != "AND-CONF-004":
+            continue
+        name = debug_source_set(os.path.join(source_dir, f.get("file_path") or ""))
+        if name:
+            f["details"] = dict(f.get("details") or {})
+            f["details"]["description"] = (
+                f"{(f['details'].get('description') or '').rstrip()} [Narvy: declared in src/{name}, which Gradle "
+                f"only merges into debug builds unless a build script adds it to another one.]")
+
+
 _SRC_LEAF_DIRS = ("java", "kotlin")
 _MAX_INFER_DEPTH = 12
 
@@ -153,7 +152,6 @@ def find_android_manifests(source_dir: str) -> List[str]:
 
 
 def _module_dir_for_manifest(manifest_path: str) -> Optional[str]:
-    """The module dir for a `<module>/src/<variant>/AndroidManifest.xml` path."""
     main_dir = os.path.dirname(manifest_path)
     src_dir = os.path.dirname(main_dir)
     if os.path.basename(src_dir) == "src":
@@ -162,7 +160,7 @@ def _module_dir_for_manifest(manifest_path: str) -> Optional[str]:
 
 
 def _read_gradle_namespace_and_app_id(module_dir: str) -> Tuple[Optional[str], Optional[str]]:
-    """Read `namespace` and `applicationId` from a module's build.gradle(.kts) (regex; computed values yield None)."""
+    """Computed values yield None."""
     namespace, app_id = None, None
     for fname in _GRADLE_BUILD_FILENAMES:
         fpath = os.path.join(module_dir, fname)
@@ -185,7 +183,6 @@ def _read_gradle_namespace_and_app_id(module_dir: str) -> Tuple[Optional[str], O
 
 
 def _infer_root_packages_from_dir(main_dir: str) -> set:
-    """Infer a module's top package from its source dir chain of single-child directories."""
     roots = set()
     for leaf in _SRC_LEAF_DIRS:
         src_root = os.path.join(main_dir, leaf)
@@ -228,7 +225,6 @@ def get_own_package_roots_gradle(manifest_paths: List[str]) -> set:
         manifest_pkg = parse_manifest_package_attr(content)
         dir_roots = _infer_root_packages_from_dir(main_dir)
 
-        # Anchor for a component's relative android:name=".Foo".
         anchor = namespace or manifest_pkg or (sorted(dir_roots)[0] if dir_roots else None)
 
         module_roots = set(dir_roots)
@@ -254,12 +250,10 @@ def _collect_source_files(source_dir: str) -> Tuple[List[str], List[str]]:
     return code_files, xml_files
 
 
-# The '*' matches any source-set variant, not just 'main'.
 _ENGINE_INCLUDE_PREFIXES = ["src/*/java/", "src/*/kotlin/"]
 
 
 def analyze_source(source_dir: str, override_config: Optional[ScopeConfig] = None) -> Dict[str, Any]:
-    """Run Android source-mode SAST against a Gradle/Java/Kotlin checkout. Read-only."""
     empty_stats = {
         "manifests_found": 0, "own_roots": [], "code_files_scanned": 0,
         "xml_files_scanned": 0, "skipped_third_party": 0,
@@ -277,8 +271,6 @@ def analyze_source(source_dir: str, override_config: Optional[ScopeConfig] = Non
     source_dir = canonical_path(source_dir)
     notes: List[str] = []
     all_findings: List[Dict[str, Any]] = []
-    # The project's flavor / build-type names: an "abTest" flavor is
-    # production code, not a test source set.
     register_gradle_variants(source_dir)
 
     manifest_paths = sorted(find_android_manifests(source_dir))
@@ -344,7 +336,7 @@ def analyze_source(source_dir: str, override_config: Optional[ScopeConfig] = Non
         )
         if engine_findings:
             all_findings.extend(engine_findings)
-        # A timed-out engine pass returns [], which must not read as clean.
+        # A timed-out engine pass also returns []: it must not read as clean.
         _sg_note = code_engine.degraded_coverage_note()
         if _sg_note:
             notes.append(_sg_note)
@@ -362,6 +354,7 @@ def analyze_source(source_dir: str, override_config: Optional[ScopeConfig] = Non
 
     all_findings = _drop_prefkey_echo_secrets(source_dir, all_findings)
     all_findings = _downrank_test_findings(all_findings)
+    _name_debug_source_set(source_dir, all_findings)
 
     return {
         "ok": True,

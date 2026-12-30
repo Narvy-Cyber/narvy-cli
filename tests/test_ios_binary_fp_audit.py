@@ -66,7 +66,6 @@ def test_real_objc_class_still_detected():
 def test_stripped_swift_launcher_stub_case():
     """A Swift stub that only imports UIApplication defines no ObjC class."""
     assert _has_custom_objc_classes([]) is False          # defined set is empty
-    # ...and the full symbol list, which is what used to be passed in:
     assert "_OBJC_CLASS_$_UIApplication" not in []
 
 
@@ -139,8 +138,6 @@ def test_no_rasp_still_reported_on_a_decrypted_binary_with_no_evidence():
     _check_rasp(["hello world"], ["_main"], "MyApp", findings, notes, encrypted=False)
     assert [f["rule_id"] for f in findings] == ["IOS-BIN-RASP-001"]
 
-
-# kSecAttrAccessibleAlways is a prefix of ...AlwaysThisDeviceOnly.
 
 def test_this_device_only_no_longer_reported_as_the_bare_constant():
     """...ThisDeviceOnly is not reported as the bare constant."""

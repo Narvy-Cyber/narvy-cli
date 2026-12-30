@@ -76,7 +76,7 @@ weak-hash-create-hash  src/legacy/**    checksum only, not used for security
 ```
 
 Ignored findings are listed with their reason and do not count for
-`--fail-on`.
+`--fail-on`. An entry that matches nothing is named in the output.
 
 ## HTML report
 

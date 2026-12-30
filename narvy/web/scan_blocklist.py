@@ -1,4 +1,4 @@
-"""Optional web-scan denylist, empty by default. Set SCAN_BLOCKLIST_EXTRA to add domains."""
+"""Domains the web scan refuses, empty by default. SCAN_BLOCKLIST_EXTRA adds some."""
 
 import os
 from typing import Optional, Set
@@ -21,7 +21,7 @@ _OWN_DOMAINS = {
     'narvy.io',
 }
 
-# Registrable domains only; subdomains are covered by the suffix match.
+# Subdomains are covered.
 _MAJOR_PLATFORMS = {
     'twitter.com', 'x.com', 'facebook.com', 'fb.com', 'instagram.com',
     'linkedin.com', 'tiktok.com', 'snapchat.com', 'pinterest.com',
@@ -41,7 +41,6 @@ _MAJOR_PLATFORMS = {
 
 
 def _env_extra_domains() -> Set[str]:
-    """Extra refused domains from the comma-separated SCAN_BLOCKLIST_EXTRA env var."""
     raw = os.environ.get('SCAN_BLOCKLIST_EXTRA', '')
     return {d.strip().lower().lstrip('.') for d in raw.split(',') if d.strip()}
 
@@ -51,14 +50,13 @@ def blocked_domains() -> Set[str]:
 
 
 class ScanBlocked(Exception):
-    """Its message is always REFUSAL_MESSAGE, safe to surface verbatim."""
+    """Its message is safe to show."""
 
     def __init__(self, message: str = REFUSAL_MESSAGE):
         super().__init__(message)
 
 
 def normalize_host(host: Optional[str]) -> str:
-    """Lowercase, strip a trailing FQDN dot and a leading ``www.``."""
     if not host:
         return ''
     host = host.strip().lower()
@@ -70,7 +68,6 @@ def normalize_host(host: Optional[str]) -> str:
 
 
 def is_blocked_host(host: Optional[str]) -> bool:
-    """True if the normalized host equals a refused domain or is a subdomain of one."""
     norm = normalize_host(host)
     if not norm:
         return False
@@ -81,7 +78,6 @@ def is_blocked_host(host: Optional[str]) -> bool:
 
 
 def check_blocklist(url: str) -> None:
-    """Raise ``ScanBlocked`` if ``url`` targets a refused domain."""
     if not url or not isinstance(url, str):
         return
     try:

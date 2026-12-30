@@ -1,11 +1,4 @@
-"""Which machines get the full analysis, and the message for the others.
-
-engine (the deep structural pass) publishes wheels for 64-bit Linux, macOS
-and x64 Windows only. pyproject.toml leaves it out on Windows ARM64, where
-pip would otherwise try to build it from source and fail. On those machines,
-and with a 32-bit Python, narvy still runs its regex, taint, dependency and
-native-library checks, and says that the structural pass did not run.
-"""
+"""Machines the code engine does not support, and the message for them."""
 from __future__ import annotations
 
 import platform
@@ -27,7 +20,7 @@ def is_windows() -> bool:
 
 
 def full_support_note() -> Optional[str]:
-    """None on a supported machine, else one sentence saying what is missing."""
+    """None on a supported machine."""
     bits = python_bits()
     mach = machine()
     if bits != 64:

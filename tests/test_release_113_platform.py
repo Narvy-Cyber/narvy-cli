@@ -1,4 +1,4 @@
-"""1.1.3: the APK structural pass never reports a failed run as clean; platform CI harness."""
+"""A failed structural pass of an APK is never reported as clean; install check."""
 import importlib.util
 import json
 import os
@@ -51,7 +51,7 @@ def _run_with(side_effect, d):
 
 
 def test_fatal_json_error_is_not_a_clean_pass():
-    """rc=2 with a JSON body and no results was recorded as 'ok' with 0 findings."""
+    """rc=2 with a JSON body and no results is a failure."""
     body = json.dumps({"results": [], "errors": [{"type": "Fatal error", "message": "core crashed"}]})
     with tempfile.TemporaryDirectory() as d:
         out, calls = _run_with(lambda n: _proc(2, body), _decomp_tree(d))
@@ -62,7 +62,6 @@ def test_fatal_json_error_is_not_a_clean_pass():
     log = msg.split("details in ", 1)[1]
     assert "core crashed" in open(log, encoding="utf-8").read()
     assert code_engine.degraded_coverage_note() is not None
-    # retried once with a single worker before giving up
     assert len(calls) == 2
     assert calls[0][calls[0].index("--jobs") + 1] == "4"
     assert calls[1][calls[1].index("--jobs") + 1] == "1"

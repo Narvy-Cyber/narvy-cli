@@ -1,4 +1,4 @@
-"""Split-APK bundles (.apkm/.xapk/.apks): pull out the app module, ABI split and dex feature modules."""
+"""Split-APK bundles (.apkm, .xapk, .apks)."""
 
 import json
 import logging
@@ -14,17 +14,15 @@ logger = logging.getLogger(__name__)
 
 SPLIT_BUNDLE_EXTS = (".apkm", ".xapk", ".apks")
 
-# A bundle is untrusted input: never trust a member name or a declared size.
+# A bundle is untrusted: never trust a member name or a declared size.
 _MAX_TOTAL_UNCOMPRESSED = 6 * 1024 * 1024 * 1024
 _MAX_MEMBER_BYTES = 2 * 1024 * 1024 * 1024
 _MAX_COMPRESSION_RATIO = 200
 _PEEK_MAX_BYTES = 64 * 1024 * 1024
 _MAX_FEATURE_INPUT_BYTES = 128 * 1024 * 1024
 
-# Duplicated (not imported) so this module stays importable without binparse.
 _ABI_PREFERENCE = ("arm64_v8a", "armeabi_v7a", "x86_64", "x86")
 
-# config.<token>.apk, split_config.<token>.apk, <Feature>.config.<token>.apk.
 _CONFIG_SPLIT_RE = re.compile(
     r"^(?:(?P<owner>[A-Za-z0-9_\-]+)\.)?(?:split_)?config[.\-_](?P<token>[A-Za-z0-9_\-]+)\.apk$",
     re.IGNORECASE,
@@ -37,17 +35,15 @@ _DENSITY_TOKENS = {"ldpi", "mdpi", "hdpi", "tvdpi", "xhdpi", "xxhdpi", "xxxhdpi"
 
 _EXPLICIT_BASE_NAMES = ("base.apk", "base-master.apk", "universal.apk")
 
-# bundletool emits one master split per device variant, carrying the same code.
 _MASTER_VARIANT_RE = re.compile(r"^(?:base-)?master(?:_\d+)?\.apk$", re.IGNORECASE)
 
 
 class SplitBundleError(Exception):
-    """Raised when a bundle cannot be turned into something scannable."""
+    pass
 
 
 @dataclass
 class BundleMember:
-    """One inner .apk inside the bundle."""
     name: str
     size: int
     kind: str
@@ -59,7 +55,6 @@ class BundleMember:
 
 @dataclass
 class ExtractedBundle:
-    """What extract_for_scan() produced, and what it left out."""
     bundle_path: str
     bundle_format: str
     base_apk_path: str
@@ -79,7 +74,6 @@ class ExtractedBundle:
 
 
 def is_split_bundle(path: str) -> bool:
-    """Extension-only check; real validation happens in extract_for_scan."""
     return os.path.splitext(path)[1].lower() in SPLIT_BUNDLE_EXTS
 
 
@@ -89,7 +83,7 @@ def bundle_format(path: str) -> Optional[str]:
 
 
 def _classify_by_name(member: str) -> Tuple[str, Optional[str], Optional[str]]:
-    """Name-only classification of an inner .apk, as (kind, token, owner)."""
+    """(kind, token, owner) from the file name."""
     base = os.path.basename(member)
     lowered = base.lower()
 
@@ -103,7 +97,6 @@ def _classify_by_name(member: str) -> Tuple[str, Optional[str], Optional[str]]:
             return "density"
         return "language"
 
-    # Matched against original basename: the owner group is shown to the user.
     m = _CONFIG_SPLIT_RE.match(base)
     if m:
         token = m.group("token").lower()
@@ -135,7 +128,6 @@ def _read_packer_metadata(zf: zipfile.ZipFile, names: List[str]) -> Tuple[Option
 
 
 def _validate_zip_safety(zf: zipfile.ZipFile, bundle_path: str) -> None:
-    """Zip-bomb / path-traversal guard. Raises SplitBundleError."""
     total_uncompressed = 0
     total_compressed = 0
     for info in zf.infolist():
@@ -168,7 +160,7 @@ def _validate_zip_safety(zf: zipfile.ZipFile, bundle_path: str) -> None:
 
 
 def _peek_member(zf: zipfile.ZipFile, member: str) -> Tuple[Optional[bool], Optional[bool]]:
-    """(has_dex, has_so) for a small inner APK, or (None, None) if not inspected."""
+    """(has_dex, has_so), or (None, None) when not inspected."""
     try:
         info = zf.getinfo(member)
     except KeyError:
@@ -188,7 +180,7 @@ def _peek_member(zf: zipfile.ZipFile, member: str) -> Tuple[Optional[bool], Opti
 
 
 def _validate_base_apk(path: str) -> Optional[str]:
-    """None if the picked member really is an app module, else a short reason."""
+    """None if it is an app module, else a short reason."""
     try:
         with zipfile.ZipFile(path, "r") as zf:
             names = zf.namelist()
@@ -204,7 +196,6 @@ def _validate_base_apk(path: str) -> Optional[str]:
 
 
 def _base_candidates(members: List[BundleMember], package_name: Optional[str]) -> List[BundleMember]:
-    """Candidate app modules, most explicit signal first (caller content-verifies)."""
     ordered: List[BundleMember] = []
     seen = set()
 
@@ -221,7 +212,7 @@ def _base_candidates(members: List[BundleMember], package_name: Optional[str]) -
         for m in members:
             if m.name.lower() == want:
                 _add(m)
-    # Sorted so the pick doesn't depend on zip member order.
+    # Sorted: the pick must not depend on zip order.
     for m in sorted((m for m in members if m.kind == "base"), key=lambda m: m.name):
         _add(m)
     for m in sorted((m for m in members if m.kind in ("unknown", "feature")),
@@ -231,8 +222,6 @@ def _base_candidates(members: List[BundleMember], package_name: Optional[str]) -
 
 
 def _pick_abi_member(members: List[BundleMember]) -> Optional[BundleMember]:
-    """The app module's own ABI split to hand to native_hardening."""
-    # `owner is None` filters out feature-module ABI splits sharing the token.
     by_token: Dict[str, BundleMember] = {}
     for m in members:
         if m.kind == "abi" and m.token and m.owner is None:
@@ -253,7 +242,6 @@ def _extract_member(zf: zipfile.ZipFile, member: str, dest_dir: str, as_name: st
 
 
 def extract_for_scan(bundle_path: str, dest_dir: str) -> ExtractedBundle:
-    """Extract the files the Android scan path needs from a split bundle."""
     fmt = bundle_format(bundle_path)
     if fmt is None:
         raise SplitBundleError(f"{bundle_path} is not a .apkm/.xapk/.apks bundle.")
@@ -320,7 +308,7 @@ def extract_for_scan(bundle_path: str, dest_dir: str) -> ExtractedBundle:
                 f"misleading 'no issues found'."
             )
         base_member.kind = "base"
-        # Other app-module-looking members are device variants: don't scan twice.
+        # Other app-module members are device variants of the same code.
         for m in members:
             if m.kind == "base" and m.name != base_member.name:
                 m.kind = "variant"
@@ -335,7 +323,6 @@ def extract_for_scan(bundle_path: str, dest_dir: str) -> ExtractedBundle:
             base_has_so = False
 
         if base_has_so:
-            # Pulling in an ABI split too would double-report the same libs.
             native_source = "base"
         else:
             abi_member = _pick_abi_member(members)
@@ -346,7 +333,7 @@ def extract_for_scan(bundle_path: str, dest_dir: str) -> ExtractedBundle:
                 native_abi = (abi_member.token or "").replace("_", "-")
                 native_source = "abi-split"
 
-        # Dex-bearing feature modules join the app module's decompiler run (first input's manifest wins).
+        # The decompiler keeps the first input's manifest.
         dex_bearing: List[str] = []
         feature_paths: List[str] = []
         skipped_features: List[str] = []
@@ -359,7 +346,7 @@ def extract_for_scan(bundle_path: str, dest_dir: str) -> ExtractedBundle:
                 skipped_features.append(m.name)
                 continue
             budget -= m.size
-            # Prefixed so a feature named base.apk can't overwrite dest_dir files.
+            # Prefixed so a feature named base.apk cannot overwrite a file.
             safe_name = "feature_" + os.path.basename(m.name)
             feature_paths.append(_extract_member(zf, m.name, dest_dir, safe_name))
 
@@ -380,7 +367,6 @@ def extract_for_scan(bundle_path: str, dest_dir: str) -> ExtractedBundle:
 
 
 def summary_lines(bundle: ExtractedBundle) -> List[Tuple[str, str]]:
-    """User-facing scope disclosure, as (style, text) pairs for rich."""
     lines: List[Tuple[str, str]] = []
     kinds: Dict[str, int] = {}
     for m in bundle.members:

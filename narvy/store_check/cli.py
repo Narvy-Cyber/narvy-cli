@@ -1,8 +1,4 @@
-"""Command line interface: ``narvy-store-check <file> [--json] [--lang fr]``.
-
-Exit codes: 0 = no blocker found, 1 = at least one blocker (or, with
---fail-on warning, at least one warning), 2 = the file could not be analysed.
-"""
+"""`narvy-store-check <file>`. Exit codes: 0 no blocker, 1 blocker, 2 not analysed."""
 from __future__ import annotations
 
 import argparse
@@ -29,8 +25,7 @@ LABELS = {
 }
 
 
-# Summary nouns, (singular, plural). French uses the singular for 0 and 1
-# ("0 bloquant", "1 bloquant", "2 bloquants"), English only for 1.
+# French uses the singular for 0 and 1.
 COUNT_NOUNS = {
     "en": {"blocker": ("blocker", "blockers"), "warning": ("warning", "warnings"), "info": ("info", "info"),
            "not_determined": ("not determined", "not determined")},
@@ -96,7 +91,6 @@ DESCRIPTION = ("Deterministic App Store / Google Play readiness checks for APK, 
 
 
 def add_arguments(p: argparse.ArgumentParser) -> None:
-    """Options shared by ``narvy-store-check`` and ``narvy store-check``."""
     p.add_argument("file", help="APK, AAB, .apks/.xapk/.apkm or IPA")
     p.add_argument("--json", action="store_true", help="print the JSON report (both languages)")
     p.add_argument("--lang", choices=("en", "fr"), default="en", help="language of the human output")
@@ -107,7 +101,6 @@ def add_arguments(p: argparse.ArgumentParser) -> None:
 
 
 def run(args: argparse.Namespace, parser: argparse.ArgumentParser, input_error_code: int = 2) -> int:
-    """Analyse ``args.file`` and print the report. Returns the exit code."""
     as_of = None
     if args.as_of:
         try:

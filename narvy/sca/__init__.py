@@ -1,1 +1,1 @@
-"""Software Composition Analysis: third-party dependency CVE scanning."""
+"""Vulnerable third-party dependencies."""

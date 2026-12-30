@@ -7,7 +7,6 @@ from .android_rule_context import apply_gate
 from . import comment_filter
 
 def load_rules_from_dir(rules_directory: str) -> List[Dict[str, Any]]:
-    """Load rules from a directory of YAML files."""
     all_rules = []
     for filename in os.listdir(rules_directory):
         if filename.endswith(('.yml', '.yaml')):
@@ -15,7 +14,7 @@ def load_rules_from_dir(rules_directory: str) -> List[Dict[str, Any]]:
                 rules_in_file = yaml.safe_load(f)
                 if isinstance(rules_in_file, list):
                     all_rules.extend(rules_in_file)
-    # YAML `|` block scalars keep a trailing newline; strip it off patterns.
+    # YAML `|` blocks keep a trailing newline.
     for rule in all_rules:
         pattern = rule.get('pattern')
         if isinstance(pattern, str):
@@ -23,13 +22,11 @@ def load_rules_from_dir(rules_directory: str) -> List[Dict[str, Any]]:
     return all_rules
 
 def run_rules_on_file(file_path: str, rules: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """Run the rules against a single file, one finding per occurrence."""
     findings = []
     try:
         with open(file_path, 'r', encoding='utf-8', errors='ignore') as f:
             content = f.read()
 
-        # Comment-aware post-filter, built only when a comment opener is present.
         comment_mask = None
         if '//' in content or '/*' in content:
             comment_mask = comment_filter.build_comment_mask(content)
@@ -45,10 +42,9 @@ def run_rules_on_file(file_path: str, rules: List[Dict[str, Any]]) -> List[Dict[
                     "name": rule['name'],
                     "severity": rule['severity'],
                     "confidence": rule.get('confidence', 'MEDIUM'),
-                    "details": rule['details'],
+                    "details": dict(rule['details']),  # copied: a note on one finding is not on the others
                     "line": line,
                 }
-                # Fail-open: any gate error keeps the finding.
                 finding = apply_gate(rule['id'], content, match, finding)
                 if finding is not None:
                     findings.append(finding)

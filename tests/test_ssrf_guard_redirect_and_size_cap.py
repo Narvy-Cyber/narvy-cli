@@ -60,7 +60,6 @@ class _DeclaredHugeHandler(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Length", str(MAX_RESPONSE_BYTES * 4))
         self.end_headers()
-        # Never send the declared bytes: the declared-header path must reject first.
 
 
 class _ChunkedOverCapHandler(BaseHTTPRequestHandler):

@@ -1,10 +1,4 @@
-"""The short title of a finding produced by a rule message.
-
-A rule's message is a full explanation; the title is the first line a user
-reads. Order: the rule's own ``metadata.title``, else the first sentence of
-the message when it fits, else that sentence cut on a word with "..." (never
-in the middle of a word).
-"""
+"""Title and advice taken from a rule message."""
 from __future__ import annotations
 
 import re
@@ -42,7 +36,6 @@ def rule_title(message: Optional[str], fallback: str = "",
     return _clip(first, limit)
 
 
-# First words of a sentence that tells the reader what to do.
 _ADVICE_START = re.compile(
     r"^(?:Use|Build|Pass|Validate|Avoid|Never|Do not|Don't|Set|Replace|Prefer|Remove|Enable|"
     r"Disable|Store|Load|Call|Restrict|Ensure|Sanitize|Sanitise|Escape|Rotate|Revoke|Keep|Move|Add|"
@@ -55,7 +48,7 @@ _ADVICE_START = re.compile(
 
 
 def _sentences(text: str):
-    """Sentences of ``text``, never split inside a `code span`."""
+    """Never split inside a `code span`."""
     out, start, in_code = [], 0, False
     for i, ch in enumerate(text):
         if ch == "`":
@@ -68,14 +61,7 @@ def _sentences(text: str):
 
 
 def split_message(message: Optional[str]):
-    """(description, recommendation) from a rule message that holds both.
-
-    The advice sentences (those that start with an instruction: "Use ...",
-    "Validate ...", "Never ...") become the recommendation, the rest the
-    description. A message with no advice sentence keeps its whole text as
-    the description and no recommendation (None), so the same text is never
-    printed twice.
-    """
+    """(description, recommendation), or (message, None) without an advice sentence."""
     text = " ".join(str(message or "").split())
     if not text:
         return "", None

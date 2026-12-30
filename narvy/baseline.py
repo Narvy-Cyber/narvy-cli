@@ -1,32 +1,15 @@
-"""Baseline and ignore file for `narvy scan`.
-
-A baseline is an earlier `-o json` report (or the file `narvy baseline create`
-writes from one). A finding already in it is reported as unchanged and does
-not count for --fail-on; only new findings can fail the build.
-
-A finding is matched by its fingerprint: rule id, path relative to the scan
-root, and an anchor that does not depend on the line number (the code symbol,
-the masked secret value, or a hash of the source line's text), plus its rank
-among identical hits in the same file. Moving code up or down keeps the
-fingerprint; editing the flagged line changes it. A report without
-fingerprints (1.3.20 and earlier) is matched on rule id, path and symbol,
-masked value or title.
-
-`.narvyignore` lists accepted findings, one per line:
-
-    rule_id  path_glob  reason
-
-The reason is mandatory. An ignored finding is still reported, with its
-reason, and does not count for --fail-on.
-"""
+"""Baseline and ignore file for `narvy scan`."""
 from __future__ import annotations
 
+import difflib
 import hashlib
 import json
 import os
 import re
 from collections import Counter
 from typing import Any, Dict, Iterable, List, Optional, Tuple
+
+from . import rsa_transformation
 
 FINGERPRINT_KEY = "narvy/v1"
 IGNORE_FILE_NAME = ".narvyignore"
@@ -35,18 +18,11 @@ _MAX_LINE_FILE_BYTES = 5 * 1024 * 1024
 
 
 class BaselineError(Exception):
-    """The baseline or ignore file cannot be used (missing, unreadable, invalid)."""
+    pass
 
-
-# ------------------------------------------------------------------ paths
 
 def report_path(file_path: Any, target_path: str) -> str:
-    """`file_path` relative to the scan root, with forward slashes.
-
-    A finding path is normally relative already. An absolute one is made
-    relative to the scanned folder (or to the folder of a scanned file); one
-    outside it keeps its file name only, so no local path leaves the machine.
-    """
+    """Path relative to the scan root; outside it, the file name only."""
     if file_path is None:
         return ""
     fp = str(file_path)
@@ -78,7 +54,6 @@ def report_path(file_path: Any, target_path: str) -> str:
 
 
 def scrub_text(text: str, target_path: str) -> str:
-    """Replace the absolute scan root and the home folder in a message."""
     if not isinstance(text, str) or not text:
         return text
     if target_path:
@@ -93,18 +68,23 @@ def scrub_text(text: str, target_path: str) -> str:
     return text
 
 
+_LOCAL_PATH = re.compile(r"""(?<![\w:/.~>])(?:[A-Za-z]:)?[/\\](?:[^\s/\\`"'(),;]+[/\\])+[^\s`"'(),;]*""")
+
+
+def scrub_paths(text: str, target_path: str) -> str:
+    """Remove the absolute paths of this machine."""
+    return _LOCAL_PATH.sub("(local path)", scrub_text(text, target_path)) if isinstance(text, str) else text
+
+
 def scrub(value: Any, target_path: str) -> Any:
-    """`scrub_text` over every string of a JSON-like value."""
     if isinstance(value, str):
-        return scrub_text(value, target_path)
+        return scrub_paths(value, target_path)
     if isinstance(value, list):
         return [scrub(v, target_path) for v in value]
     if isinstance(value, dict):
         return {k: scrub(v, target_path) for k, v in value.items()}
     return value
 
-
-# ------------------------------------------------------------ fingerprints
 
 def _norm_line(text: str) -> str:
     return " ".join(text.split())
@@ -135,14 +115,17 @@ class _LineReader:
         return text or None
 
 
+def _name(f: Dict[str, Any]) -> Any:
+    return f.get("_identity_title") or f.get("name")
+
+
 def _title(f: Dict[str, Any]) -> str:
     return str(f.get("title") if f.get("secret_presentation") and f.get("title") else
-               f.get("name") or f.get("rule_id") or "")
+               _name(f) or f.get("rule_id") or "")
 
 
 def loose_key(rule_id: Any, path: str, location_symbol: Any, secret_masked: Any,
               title: Any) -> Tuple[str, str, str]:
-    """Key of a report entry without a fingerprint (reports before 1.3.21)."""
     if location_symbol:
         anchor = "sym:" + str(location_symbol)
     elif secret_masked:
@@ -152,19 +135,49 @@ def loose_key(rule_id: Any, path: str, location_symbol: Any, secret_masked: Any,
     return (str(rule_id or ""), path, anchor)
 
 
+def identity_line(f: Dict[str, Any]) -> Any:
+    return 1 if f.get("engine") == "sca" else f.get("line")
+
+
 def _anchor(f: Dict[str, Any], rel: str, reader: _LineReader) -> str:
     if f.get("location_symbol"):
         return "sym:" + str(f["location_symbol"])
     if f.get("secret_masked"):
         return "secret:" + str(f.get("secret_kind") or "") + ":" + str(f["secret_masked"])
-    text = reader.line(rel, f.get("line"))
+    text = reader.line(rel, identity_line(f))
     if text is not None:
         return "code:" + hashlib.sha256(text.encode("utf-8", "replace")).hexdigest()[:16]
     return "title:" + _title(f)
 
 
+def _rank(severity: Any) -> int:
+    order = ("INFO", "LOW", "MEDIUM", "HIGH", "CRITICAL")
+    sev = str(severity or "").upper()
+    return order.index(sev) if sev in order else len(order)
+
+
+def _ecb_order(members: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """An accepted RSA finding never stands for a new AES/ECB one on the same line."""
+    best: Dict[Any, Dict[str, Any]] = {}
+    for f in members:
+        if f.get("line") not in best or _rank(f.get("severity")) > _rank(best[f.get("line")].get("severity")):
+            best[f.get("line")] = f
+    first = {id(f) for f in best.values()}
+    return sorted(members, key=lambda f: (id(f) not in first, _rank(f.get("severity"))))
+
+
+def _match_order(findings: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    out, ecb = [], {}
+    for f in findings:
+        if f.get("rule_id") == rsa_transformation.RULE_ID:
+            ecb.setdefault(f.get("file_path"), []).append(f)
+        else:
+            out.append(f)
+    return out + [f for members in ecb.values() for f in _ecb_order(members)]
+
+
 def fingerprints(findings: Iterable[Dict[str, Any]], target_path: str) -> Dict[int, str]:
-    """id(finding) -> stable fingerprint (32 hex characters)."""
+    """id(finding) -> fingerprint that survives line moves."""
     reader = _LineReader(target_path)
     keyed = []
     for f in findings:
@@ -175,24 +188,33 @@ def fingerprints(findings: Iterable[Dict[str, Any]], target_path: str) -> Dict[i
         groups.setdefault(key, []).append(f)
     out: Dict[int, str] = {}
     for key, members in groups.items():
-        members.sort(key=lambda f: f.get("line") if isinstance(f.get("line"), int) else 0)
+        members.sort(key=lambda f: identity_line(f) if isinstance(identity_line(f), int) else 0)
+        if key[0] == rsa_transformation.RULE_ID:
+            members = _ecb_order(members)
         for idx, f in enumerate(members):
             raw = "|".join(("v1",) + key + (str(idx),))
             out[id(f)] = hashlib.sha256(raw.encode("utf-8", "replace")).hexdigest()[:32]
     return out
 
 
-# ---------------------------------------------------------------- baseline
-
 class Baseline:
     def __init__(self, source: str, entries: List[Dict[str, Any]]):
         self.source = source
         self.entries = entries
         self.fingerprints = {e["fingerprint"] for e in entries if e.get("fingerprint")}
+        # An accepted RSA padding (Medium) is not an accepted AES/ECB (High).
+        self._ecb_severity = {e["fingerprint"]: _rank(e["severity"]) for e in entries
+                              if e.get("fingerprint") and e.get("severity")
+                              and e.get("rule_id") == rsa_transformation.RULE_ID}
         self._loose_total = Counter(
             loose_key(e.get("rule_id"), report_path(e.get("file_path"), ""),
                       e.get("location_symbol"), e.get("secret_masked"), e.get("name"))
             for e in entries if not e.get("fingerprint"))
+
+
+    def accepts(self, fingerprint: Optional[str], finding: Dict[str, Any]) -> bool:
+        return (fingerprint in self.fingerprints
+                and _rank(finding.get("severity")) <= self._ecb_severity.get(fingerprint, 99))
 
 
 def load_baseline(path: str) -> Baseline:
@@ -213,7 +235,6 @@ def load_baseline(path: str) -> Baseline:
         raise BaselineError(f"baseline file {path} is not a Narvy JSON report "
                             "(`narvy scan ... -o json`).")
     entries = [e for e in data["findings"] if isinstance(e, dict)]
-    # An ignored finding is not part of what was accepted as baseline.
     entries = [e for e in entries if not e.get("ignored")]
     return Baseline(path, entries)
 
@@ -228,8 +249,6 @@ def write_baseline(baseline: Baseline, out_path: str, version: str) -> int:
         fh.write("\n")
     return len(findings)
 
-
-# ------------------------------------------------------------- ignore file
 
 class IgnoreEntry:
     def __init__(self, rule: str, glob: str, reason: str, line_no: int):
@@ -246,7 +265,7 @@ class IgnoreEntry:
 
 
 def _glob_to_regex(glob: str) -> str:
-    """`**` crosses folders, `*` and `?` stay within one path segment."""
+    """`**` crosses folders, `*` and `?` do not."""
     g = glob.replace("\\", "/")
     while g.startswith("./"):
         g = g[2:]
@@ -290,11 +309,7 @@ def load_ignore_file(path: str) -> List[IgnoreEntry]:
     return entries
 
 
-# ----------------------------------------------------------------- triage
-
 class Triage:
-    """Per-finding state for one scan: fingerprint, baseline state, ignore reason."""
-
     def __init__(self, findings: List[Dict[str, Any]], target_path: str,
                  baseline: Optional[Baseline] = None,
                  ignore_entries: Optional[List[IgnoreEntry]] = None,
@@ -305,26 +320,28 @@ class Triage:
         self.fingerprint = fingerprints(findings, target_path)
         self.ignored: Dict[int, str] = {}
         self.state: Dict[int, str] = {}
+        used = set()
         for f in findings:
             rel = report_path(f.get("file_path"), target_path)
             for entry in ignore_entries or []:
                 if entry.matches(str(f.get("rule_id") or ""), rel):
-                    self.ignored[id(f)] = entry.reason
-                    break
+                    self.ignored.setdefault(id(f), entry.reason)
+                    used.add(id(entry))
+        self.unused = [e for e in ignore_entries or [] if id(e) not in used]
         self.absent = 0
         if baseline is not None:
             loose_left = Counter(baseline._loose_total)
             matched_fps = set()
-            for f in findings:
+            for f in _match_order(findings):
                 fp = self.fingerprint[id(f)]
-                if fp in baseline.fingerprints:
+                if baseline.accepts(fp, f):
                     self.state[id(f)] = "unchanged"
                     matched_fps.add(fp)
                     continue
                 key = loose_key(f.get("rule_id"), report_path(f.get("file_path"), target_path),
                                 f.get("location_symbol"), f.get("secret_masked"), _title(f))
                 key_name = loose_key(f.get("rule_id"), report_path(f.get("file_path"), target_path),
-                                     f.get("location_symbol"), f.get("secret_masked"), f.get("name"))
+                                     f.get("location_symbol"), f.get("secret_masked"), _name(f))
                 hit = key if loose_left.get(key) else (key_name if loose_left.get(key_name) else None)
                 if hit:
                     loose_left[hit] -= 1
@@ -333,6 +350,21 @@ class Triage:
                     self.state[id(f)] = "new"
             self.absent = (len(baseline.fingerprints - matched_fps)
                            + sum(v for v in loose_left.values() if v > 0))
+
+    def unused_lines(self, findings: List[Dict[str, Any]], known_rules: Iterable[str]) -> List[str]:
+        found = {str(f.get("rule_id") or "") for f in findings}
+        known = found | {str(r) for r in known_rules}
+        out = []
+        for e in self.unused:
+            if e.rule in found:
+                why = f"no `{e.rule}` finding is under this path"
+            elif e.rule in known or e.rule == "*" or e.rule.startswith("SCA-"):
+                why = "it matches no finding of this scan"
+            else:
+                near = difflib.get_close_matches(e.rule, sorted(known), n=1, cutoff=0.8)
+                why = "this scan has no rule of that name" + (f". Did you mean `{near[0]}`?" if near else "")
+            out.append(f"line {e.line_no} (`{e.rule} {e.glob}`) has no effect: {why}{'' if why.endswith('?') else '.'}")
+        return out
 
     @property
     def uses_baseline(self) -> bool:
@@ -345,7 +377,7 @@ class Triage:
         return self.state.get(id(f)) == "unchanged"
 
     def gated(self, findings: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-        """The findings --fail-on may count: neither ignored nor in the baseline."""
+        """The findings --fail-on may count."""
         return [f for f in findings if not self.is_ignored(f) and not self.is_baselined(f)]
 
     def counts(self, findings: List[Dict[str, Any]]) -> Dict[str, int]:

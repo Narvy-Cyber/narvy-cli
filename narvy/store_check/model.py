@@ -1,25 +1,4 @@
-"""Result model shared by every check.
-
-A check never guesses. It returns one of four statuses:
-
-* ``fail``            the rule is violated, with evidence taken from the binary
-* ``pass``            the rule was evaluated and is satisfied
-* ``not_determined``  the binary does not contain enough information to decide
-* ``not_applicable``  the rule does not apply to this binary
-
-``severity`` is only meaningful for ``fail`` (and is kept on other statuses so a
-consumer knows how bad a failure of that check would be).
-
-Two texts name a result:
-
-* ``title``        what this run found, worded for its status and citing the
-                   value read when it helps ("Target API 33 is below Google
-                   Play's requirement (API 36)"). Since engine 0.2.0.
-* ``requirement``  the rule itself, the same for every status ("Target API
-                   level meets Google Play's current requirement"). Engine
-                   0.1.0 put this text in ``title`` for every status, which
-                   read as a contradiction on a failure.
-"""
+"""Result of a check. `title` says what was found, `requirement` states the rule."""
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -39,8 +18,6 @@ STATUSES = (FAIL, PASS, NOT_DETERMINED, NOT_APPLICABLE)
 
 @dataclass
 class Evidence:
-    """A concrete fact read from the binary: where, and what value."""
-
     path: str
     value: str = ""
     detail: str = ""

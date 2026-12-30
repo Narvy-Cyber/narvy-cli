@@ -1,5 +1,4 @@
 # PHP security rules, authored by Narvy.
-# Injection, file inclusion, deserialization, weak crypto, session handling.
 
 rules:
 - id: narvy.php.lang.assert-tainted-string.assert-tainted-string

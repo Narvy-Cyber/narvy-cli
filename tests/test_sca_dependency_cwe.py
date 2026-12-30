@@ -1,10 +1,4 @@
-"""Vulnerable-dependency findings carry CWE-1395, as on the platform (1.3.1).
-
-The platform stamps CWE-1395 (Dependency on Vulnerable Third-Party Component)
-with CWE-1035 as secondary on every vulnerable-dependency finding of both
-engines. The CLI said CWE-1104, so
-console / SARIF / JSON / GitLab output named another CWE than the dashboard.
-"""
+"""Every vulnerable dependency carries CWE-1395, with CWE-1035 as secondary."""
 import pytest
 
 from narvy.reporter import generate_sarif_report
@@ -23,7 +17,7 @@ def _findings():
     ]
 
 
-def test_one_constant_same_as_the_platform():
+def test_one_constant():
     assert vulndb_client.SCA_DEPENDENCY_CWE == "CWE-1395"
     assert vulndb_client.SCA_DEPENDENCY_CWE_SECONDARY == "CWE-1035"
     assert vulndb_client.VulnDBFinding().cwe == "CWE-1395"

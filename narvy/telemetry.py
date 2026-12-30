@@ -1,8 +1,4 @@
-"""Anonymous usage telemetry: one small event per command, sent in the background.
-
-Off by default. On only after `narvy telemetry on` or with NARVY_TELEMETRY=1.
-DO_NOT_TRACK=1 (or NARVY_TELEMETRY=0) turns it off whatever else is set.
-"""
+"""Anonymous usage telemetry. Off unless turned on; DO_NOT_TRACK=1 always wins."""
 from __future__ import annotations
 
 import json
@@ -44,12 +40,9 @@ NOTICE = (
 
 OFF_HINT = "Off by default. Turn it on with `narvy telemetry on` or NARVY_TELEMETRY=1."
 
-# Filled by the running command (surface, findings); read when the event is built.
 _context: Dict[str, Any] = {}
 _thread: Optional[threading.Thread] = None
 
-
-# ---------------------------------------------------------------- config
 
 def _load_config() -> Dict[str, Any]:
     try:
@@ -76,13 +69,11 @@ def set_enabled(enabled: bool) -> bool:
     cfg = _load_config()
     cfg["telemetry"] = bool(enabled)
     if enabled:
-        # `narvy telemetry on` prints the notice itself.
         cfg["telemetry_notice_shown"] = True
     return _save_config(cfg)
 
 
 def _env_off() -> Optional[str]:
-    """Name of the environment variable that disables telemetry, if any."""
     dnt = os.environ.get("DO_NOT_TRACK", "").strip().lower()
     if dnt and dnt not in ("0", "false", "no"):
         return "DO_NOT_TRACK"
@@ -97,8 +88,6 @@ def _env_on() -> bool:
 
 
 def status() -> Dict[str, Any]:
-    """Whether telemetry is on, and why. Off unless the user turned it on;
-    an environment opt-out always wins."""
     env = _env_off()
     if env:
         return {"enabled": False, "reason": f"disabled by the {env} environment variable"}
@@ -114,7 +103,7 @@ def is_enabled() -> bool:
 
 
 def install_id() -> Optional[str]:
-    """Random id created on first use. Not derived from the machine or the user."""
+    """Random, not derived from the machine or the user."""
     cfg = _load_config()
     iid = cfg.get("install_id")
     try:
@@ -127,11 +116,8 @@ def install_id() -> Optional[str]:
     return iid if _save_config(cfg) else None
 
 
-# ---------------------------------------------------------------- event
-
 def note(surface: Optional[str] = None, findings: Optional[Iterable[Dict[str, Any]]] = None,
          get_severity=lambda f: f.get("severity")) -> None:
-    """Called by a command once it knows what it scanned and what it found."""
     if surface is not None:
         _context["surface"] = surface if surface in SURFACES else "none"
     if findings is not None:
@@ -228,8 +214,6 @@ def build_event(command: str, duration_s: float, exit_code: int,
     }
 
 
-# ---------------------------------------------------------------- sending
-
 def _post(event: Dict[str, Any]) -> None:
     try:
         import requests
@@ -247,7 +231,6 @@ def _run(event: Dict[str, Any]) -> None:
 
 
 def maybe_show_notice(out=None) -> None:
-    """Print the first-run notice once (stderr), then remember it was shown."""
     if not is_enabled():
         return
     cfg = _load_config()
@@ -263,7 +246,7 @@ def maybe_show_notice(out=None) -> None:
 
 def send(command: str, duration_s: float, exit_code: int,
          exc: Optional[BaseException] = None) -> None:
-    """Fire and forget. Any failure is swallowed."""
+    """Any failure is ignored."""
     global _thread
     try:
         if not is_enabled():
@@ -278,7 +261,6 @@ def send(command: str, duration_s: float, exit_code: int,
 
 
 def flush(max_wait_s: float = TIMEOUT_S) -> None:
-    """At exit, give the in-flight POST at most its own timeout to finish."""
     t = _thread
     if t is not None and t.is_alive():
         t.join(max_wait_s)

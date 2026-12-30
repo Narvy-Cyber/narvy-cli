@@ -1,5 +1,4 @@
 # Kotlin security rules, authored by Narvy.
-# String-template SQL and command injection, Ktor CORS, weak crypto.
 
 rules:
 - id: narvy.kotlin.auth.ldap-unauthenticated-bind

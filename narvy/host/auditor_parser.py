@@ -1,4 +1,4 @@
-"""Parse `audit report` (flat key=value, `key[]=` for repeats) into findings."""
+"""Parse the auditor's report into findings."""
 
 from __future__ import annotations
 
@@ -14,7 +14,6 @@ _WARNING_DOWNGRADE = {
     "KRNL-5830": "low",
 }
 
-# The auditor's own outdated-version notice, not a host control.
 _SKIP_TEST_IDS = {externals.AUDITOR_SELF_TEST_ID}
 
 _TESTID_GROUP_CATEGORY = {
@@ -58,7 +57,7 @@ def _category_for(test_id: str) -> str:
     group = (test_id or "").split("-", 1)[0].upper()
     return _TESTID_GROUP_CATEGORY.get(group, "Host Hardening")
 
-# TEST-ID -> (CWE, CIS control label). Unmapped ids still produce a finding.
+# test id -> (CWE, CIS control).
 _TESTID_MAP = {
     "DBS-1820": ("CWE-306", "CIS 5.x Database Authentication"),
     "PKGS-7392": ("CWE-1104", "CIS 1.9 Patch Management"),
@@ -75,7 +74,7 @@ _SENSITIVE_LISTEN = {
     "elasticsearch": "Elasticsearch", "mongos": "MongoDB",
 }
 
-# Loopback / link-local / RFC1918 = not exposed. 0.0.0.0 and :: (all interfaces) are handled separately.
+# Loopback, link-local and private addresses.
 _PRIVATE_ADDR_RE = re.compile(
     r"^(127\.|::1$|\[::1\]|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.|fe80:)"
 )
@@ -84,7 +83,6 @@ _ALL_INTERFACES = {"0.0.0.0", "::", "*", "[::]"}
 
 def parse_auditor_report(dat_text: str,
                        absent_modules: Optional[set] = None) -> Dict[str, Any]:
-    """Return {meta, findings, hardening_index} from the raw report text."""
     meta: Dict[str, str] = {}
     warnings: List[str] = []
     suggestions: List[str] = []
@@ -117,7 +115,6 @@ def parse_auditor_report(dat_text: str,
                                            exposed_services=exposed_services))
     findings.extend(_exposure_findings(listens))
 
-    # The EOL-OS control's text matches no _variant_of() pattern; attach the distro from meta.
     os_evidence = meta.get("os_fullname") or meta.get("os_version") or ""
     if os_evidence:
         for f in findings:
@@ -131,7 +128,6 @@ def parse_auditor_report(dat_text: str,
     for f in findings:
         if not f:
             continue
-        # Drop findings about kernel modules the host confirmed it lacks.
         variant = (f.get("_variant") or "").strip()
         if variant and variant in (absent_modules or set()):
             continue
@@ -149,14 +145,13 @@ def parse_auditor_report(dat_text: str,
     return {"meta": meta, "hardening_index": hi, "findings": clean}
 
 
-# TEST-ID -> the service token to look for in the listener list.
+# test id -> service name in the listener list.
 _EXPOSURE_SENSITIVE_CONTROLS = {
     "DBS-1820": "mongod",
 }
 
 
 def _exposed_service_names(listens: List[str]) -> set:
-    """Service names bound to a routable / all-interfaces address."""
     exposed = set()
     for l in listens:
         parts = l.split("|")
@@ -171,7 +166,6 @@ def _exposed_service_names(listens: List[str]) -> set:
 
 def _adjust_for_exposure(test_id: str, severity: str,
                          exposed_services: set) -> tuple:
-    """Downgrade a 'no authentication' finding when the service is loopback-only."""
     svc = _EXPOSURE_SENSITIVE_CONTROLS.get(test_id)
     if not svc or severity != "high":
         return severity, ""
@@ -186,7 +180,6 @@ def _adjust_for_exposure(test_id: str, severity: str,
 
 
 def _variant_of(text: str) -> str:
-    """Pull the distinguishing token from a sibling suggestion so siblings don't collapse into one row."""
     m = re.search(r"'([^']{1,40})'", text)
     if m:
         return m.group(1)
@@ -201,7 +194,7 @@ def _variant_of(text: str) -> str:
 
 def _finding_from_pipe(val: str, *, kind: str,
                        exposed_services: Optional[set] = None) -> Optional[Dict[str, Any]]:
-    # TESTID|description|details|solution| -- split capped at 4 so a stray '|' in solution doesn't shift fields.
+    # Limited split: the solution may hold a '|'.
     if val.endswith("|"):
         val = val[:-1]
     parts = val.split("|", 3)
@@ -212,7 +205,6 @@ def _finding_from_pipe(val: str, *, kind: str,
     details = _clean(parts[2]) if len(parts) > 2 else ""
     solution_advice, _ = _parse_solution(parts[3] if len(parts) > 3 else "")
 
-    # Prefer the curated KB entry; fall back to raw fields when absent.
     kb = lookup(test_id)
     raw_title = desc or test_id
 
@@ -245,7 +237,6 @@ def _finding_from_pipe(val: str, *, kind: str,
 
     sev = _WARNING_DOWNGRADE.get(test_id, "medium") if kind == "warning" else "low"
     cwe, cis = _TESTID_MAP.get(test_id, (None, None))
-    # Generic control-id group from the test-id prefix.
     group = test_id.split("-", 1)[0].upper()
     generic_id = f"NARVY-HOST-GEN-{group}"
     return {
@@ -308,7 +299,6 @@ def _exposure_findings(listens: List[str]) -> List[Dict[str, Any]]:
 
 
 def _host_of(addr: str) -> str:
-    """Extract the host part of a listen address, IPv6-safe."""
     a = addr.strip()
     if a.startswith("["):
         return a[: a.find("]") + 1] if "]" in a else a
@@ -321,7 +311,7 @@ def _host_of(addr: str) -> str:
 def _clean(s: str) -> str:
     s = (s or "").strip()
     s = s.rstrip("|").strip()
-    # Fields are directive-tokened: `text:` is advice, `url:` a link. Strip the prefix, keep the value.
+    # `text:` is advice, `url:` a link.
     low = s.lower()
     if low.startswith("text:"):
         s = s[5:].strip()
@@ -331,7 +321,7 @@ def _clean(s: str) -> str:
 
 
 def _parse_solution(raw: str) -> tuple:
-    """Split an auditor solution field (directive-tokened `text:`/`url:`) into (advice, reference url)."""
+    """(advice, reference url)."""
     s = (raw or "").strip().rstrip("|").strip()
     if not s or s == "-":
         return "", ""

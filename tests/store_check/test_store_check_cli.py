@@ -60,7 +60,6 @@ def test_french_messages_have_no_em_dash():
         assert "\u2014" not in inspect.getsource(mod)
 
 
-# --------------------------------------------------------------- summary plurals (1.2.2)
 import pytest as _pytest  # noqa: E402
 
 from narvy.store_check.cli import count_label  # noqa: E402

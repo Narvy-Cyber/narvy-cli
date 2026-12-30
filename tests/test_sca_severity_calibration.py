@@ -1,11 +1,4 @@
-"""Dependency severity = the platform's (1.3.2).
-
-morgan@1.9.0 (CVE-2019-5413) was CRITICAL in the CLI (raw vulnerability database rating) and Low
-on narvy.io (severity_calibration: fix_within_declared_range: dvna declares
-^1.9.0 and 1.9.1 fixes it), so `--fail-on high` broke a build for a finding
-the dashboard shows Low. narvy/sca/severity_calibration.py is a byte-for-byte
-port of the hosted service's module; web_deps applies it the same way.
-"""
+"""Severity shown for a vulnerable dependency."""
 import os
 import shutil
 
@@ -24,7 +17,7 @@ def _rec(cve, sev, fixed, **kw):
 
 
 class _Client:
-    """morgan / mysql2 advisories as vulnerability database returns them for dvna."""
+    """morgan / mysql2 advisories as the vulnerability database returns them."""
 
     DATA = {
         ("morgan", "1.9.0"): [_rec("CVE-2019-5413", "CRITICAL", "1.9.1")],
@@ -44,7 +37,7 @@ def _scan(tmp_path):
     return {f["sca"]["package"]: f for f in findings}
 
 
-def test_dvna_morgan_is_low_like_the_dashboard(tmp_path):
+def test_dvna_morgan_is_low(tmp_path):
     f = _scan(tmp_path)["morgan"]
     assert f["severity"] == "LOW"
     assert f["severity_advisory"] == "CRITICAL"
@@ -102,21 +95,21 @@ def test_runtime_copy_beats_dev_copy():
     assert kept.scope == "runtime"
 
 
+@pytest.mark.parametrize("text", [
+    'import ("fmt"; "golang.org/x/net/html")\n',
+    'import ( h "golang.org/x/net/html" )\n',
+    'import (\n\t"fmt"\n\t"golang.org/x/net/html"\n)\n',
+    'import (\n\t"fmt" // (std)\n\t"golang.org/x/net/html"\n\t)\n',
+    'import "golang.org/x/net/html"\n',
+])
+def test_go_imports_are_read_on_one_line_or_several(tmp_path, text):
+    (tmp_path / "main.go").write_text("package main\n\n" + text + '\nvar s = "not/an/import"\n')
+    found = cal.go_first_party_imports(str(tmp_path))
+    assert "golang.org/x/net/html" in found and "not/an/import" not in found
+
+
 def test_go_affected_package_not_imported():
     dep = _WebDep("golang.org/x/crypto", "0.1.0", "Go", "go.mod")
     rec = _rec("CVE-2022-0001", "HIGH", "0.2.0", affected_imports=["golang.org/x/crypto/openpgp"])
     assert web_deps._calibrate(dep, [rec], {"golang.org/x/crypto/ssh"})["shown"] == "Low"
     assert web_deps._calibrate(dep, [rec], {"golang.org/x/crypto/openpgp"})["shown"] == "High"
-
-
-def test_port_is_identical_to_the_platform_module():
-    hosted = os.environ.get("NARVY_HOSTED_ENGINE_DIR")
-    if not hosted:
-        pytest.skip("NARVY_HOSTED_ENGINE_DIR not set")
-    saas = os.path.join(hosted, "src", "sast_shared", "sca_severity.py")
-    if not os.path.isfile(saas):
-        pytest.skip("platform checkout not available")
-    def code(p):
-        t = open(p).read()
-        return t[t.index("from __future__"):]
-    assert code(saas) == code(cal.__file__)

@@ -1,12 +1,4 @@
-"""Dependency findings name their manifest by its path from the scan root (1.3.1).
-
-The platform keys dependency rows by manifest (website/vulnerability_fingerprint
-.dependency_manifest: forward slashes, no leading "./" or "/"); 1.3.0 sent the
-bare file name ("package.json"). One package@version stays ONE finding across
-manifests, with the primary the platform's lockfile parser picks (top-down
-walk, first met unless a later one has a stronger version proof), so the CLI
-upload and the server scan produce the same rows.
-"""
+"""Dependency findings name their manifest by its path from the scan root."""
 import json
 
 import pytest
@@ -37,9 +29,7 @@ def _monorepo(root):
     return root
 
 
-def test_monorepo_reports_one_finding_with_the_servers_primary(tmp_path):
-    """sequelize@4.13.10 in package.json and backend/package.json: one finding,
-    on package.json (the server's top-down walk meets the root first)."""
+def test_monorepo_reports_one_finding_on_the_root_manifest(tmp_path):
     findings, _rules, _stats = web_deps.scan(str(_monorepo(tmp_path)), vulndb_client=_VulnClient())
     seq = [f for f in findings if f["sca"]["package"] == "sequelize"]
     assert [f["file_path"] for f in seq] == ["package.json"]
@@ -49,7 +39,7 @@ def test_monorepo_reports_one_finding_with_the_servers_primary(tmp_path):
         assert f["sca"]["detected_via"] == f["file_path"]
         assert not f["file_path"].startswith(("/", "./")) and "\\" not in f["file_path"]
         assert str(tmp_path) not in json.dumps(f)
-        assert "also_in" not in f  # the ingest does not read it
+        assert "also_in" not in f
         assert f["version_source"] == "declared_exact"
 
 
@@ -76,7 +66,6 @@ def test_lockfile_replaces_the_guesses_of_its_directory(tmp_path):
     deps = {(d.name, d.version, d.source) for d in web_deps._dedupe(web_deps.collect_dependencies(str(root)))}
     assert not [d for d in deps if d[2] == "backend/package.json"]
     assert ("lodash", "4.17.21", "backend/package-lock.json") in deps
-    # sequelize@4.13.10: the lockfile proof beats the root exact pin
     assert ("sequelize", "4.13.10", "backend/package-lock.json") in deps
     assert len([d for d in deps if d[0] == "sequelize"]) == 1
 
@@ -87,7 +76,6 @@ def test_root_lockfile_covers_a_workspace_member(tmp_path):
                                            "node_modules/lodash": {"version": "4.17.21"}}}))
     _pkg(tmp_path / "packages" / "cli" / "package.json", {"lodash": "^4.17.4", "qs": "^6.0.0"})
     deps = {(d.name, d.version, d.source) for d in web_deps._dedupe(web_deps.collect_dependencies(str(tmp_path)))}
-    # lodash: locked above; qs: a range under a lockfile is not what is installed
     assert deps == {("lodash", "4.17.21", "package-lock.json")}
 
 

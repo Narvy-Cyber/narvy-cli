@@ -1,5 +1,4 @@
-"""narvy cloud-scan: AWS (moto) and GCP (stubbed REST) posture checks, and the
---upload body: findings and metadata only, never a credential."""
+"""narvy cloud-scan: AWS and GCP checks, and an upload without any credential."""
 
 import json
 import sys
@@ -14,8 +13,6 @@ from narvy import main as cli_main  # noqa: E402
 from narvy.cloud import upload as cloud_upload  # noqa: E402
 from narvy.cloud.normalize import normalize_report  # noqa: E402
 
-# Canary credentials: an AKIA-shaped id and a distinctive secret. moto accepts
-# any value; the tests assert neither ever reaches an upload body.
 CANARY_KEY_ID = "AKIAZZCANARY0000TEST"
 CANARY_SECRET = "canary-secret-must-never-leave-this-machine-0123456789"
 CANARY_TOKEN = "canary-session-token-must-never-leave-0123456789"
@@ -70,8 +67,6 @@ def test_aws_scan_refuses_explicit_keys():
 
 @mock_aws
 def test_upload_payload_carries_no_credential(aws_env, monkeypatch, tmp_path):
-    """End to end through the CLI entry point: the body POSTed to /api/v1/ingest
-    holds findings and metadata, and no credential material at all."""
     _seed_misconfigured_account()
     captured = {}
 
@@ -133,8 +128,6 @@ def test_build_body_drops_raw_fields(monkeypatch):
     assert body["cloud"]["coverage"] == {"status": "partial", "checks_skipped": 2}
     assert "arn:aws" not in json.dumps(body)
 
-
-# ------------------------------------------------------------------ GCP
 
 class _FakeCreds:
     token = "ya29.fake-token-never-uploaded-xxxxxxxxxxxx"

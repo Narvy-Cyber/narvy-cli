@@ -1,4 +1,4 @@
-"""SSRF protection for the web scanner: URL checks, IP pinning, safe redirects."""
+"""SSRF protection: URL checks, IP pinning, safe redirects."""
 
 import ipaddress
 import os
@@ -13,7 +13,7 @@ from urllib3.poolmanager import PoolManager
 
 
 def _allowlisted_hosts() -> Set[str]:
-    """Opt-in allowlist of host[:port] entries that bypass the IP blocklist."""
+    """host[:port] entries allowed on purpose."""
     raw = os.environ.get('SSRF_GUARD_ALLOW_HOSTS', '')
     return {h.strip().lower() for h in raw.split(',') if h.strip()}
 
@@ -24,7 +24,7 @@ except Exception:  # pragma: no cover
     logger = logging.getLogger("ssrf_guard")
 
 
-# Blocked by name too: split-horizon DNS can point these at a benign IP.
+# By name too: DNS can point them at a harmless IP.
 METADATA_HOSTNAMES = {
     'localhost',
     'metadata.google.internal',
@@ -33,40 +33,39 @@ METADATA_HOSTNAMES = {
     'instance-data.ec2.internal',
 }
 
-# IPv4 nets the stdlib does not flag but a scanner must never reach.
+# Not flagged by the standard library.
 _BLOCKED_V4_NETS = (
-    ipaddress.ip_network('100.64.0.0/10'),   # CGNAT / carrier-grade NAT range
+    ipaddress.ip_network('100.64.0.0/10'),  # CGNAT
     ipaddress.ip_network('0.0.0.0/8'),       # "this network"
     ipaddress.ip_network('198.18.0.0/15'),   # benchmarking
     ipaddress.ip_network('192.0.0.0/24'),    # IETF protocol assignments
-    ipaddress.ip_network('240.0.0.0/4'),     # future-use / reserved
+    ipaddress.ip_network('240.0.0.0/4'),  # reserved
     ipaddress.ip_network('224.0.0.0/4'),     # multicast
 )
 
-# Mostly covered by the stdlib is_* properties; listed explicitly for clarity.
 _BLOCKED_V6_NETS = (
-    ipaddress.ip_network('fc00::/7'),        # unique-local (ULA)
-    ipaddress.ip_network('fe80::/10'),       # link-local (also is_link_local)
+    ipaddress.ip_network('fc00::/7'),  # unique-local
+    ipaddress.ip_network('fe80::/10'),  # link-local
 )
 
 MAX_URL_LEN = 2048
 DEFAULT_MAX_REDIRECTS = 5
 
-# Caps buffered body so a hostile target cannot OOM the process.
+# A hostile target must not exhaust the memory.
 MAX_RESPONSE_BYTES = 25 * 1024 * 1024
 _READ_CHUNK = 65536
 
 
 class SSRFBlocked(Exception):
-    """Raised when a URL is rejected by the SSRF guard. The message is safe to show."""
+    """Its message is safe to show."""
 
 
 class ResponseTooLarge(Exception):
-    """Raised when a target's response exceeds MAX_RESPONSE_BYTES."""
+    pass
 
 
 def _ip_is_blocked(ip_obj) -> bool:
-    # IPv4-mapped IPv6 (e.g. ::ffff:127.0.0.1) is unwrapped and re-checked.
+    # Unwrap IPv4-mapped IPv6 (::ffff:127.0.0.1).
     if isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj.ipv4_mapped:
         ip_obj = ip_obj.ipv4_mapped
 
@@ -81,7 +80,7 @@ def _ip_is_blocked(ip_obj) -> bool:
         return True
 
     if isinstance(ip_obj, ipaddress.IPv4Address):
-        # Cloud metadata range; already covered by is_link_local, kept explicit.
+        # Cloud metadata range.
         if str(ip_obj).startswith('169.254.'):
             return True
         if str(ip_obj) == '255.255.255.255':
@@ -107,7 +106,7 @@ def _resolve_all_ips(hostname: str, port: int) -> List[Tuple[int, str]]:
 
     for family, _stype, _proto, _canon, sockaddr in infos:
         ip_str = sockaddr[0]
-        # Strip any IPv6 scope id (e.g. fe80::1%eth0).
+        # Scope id (fe80::1%eth0).
         if '%' in ip_str:
             ip_str = ip_str.split('%', 1)[0]
         results.append((family, ip_str))
@@ -118,13 +117,13 @@ def _resolve_all_ips(hostname: str, port: int) -> List[Tuple[int, str]]:
 
 
 def validate_url(url: str) -> Tuple[str, str, int]:
-    """Validate a URL, returning (validated_url, pinned_ip, port) or raising."""
+    """(validated_url, pinned_ip, port), or raises."""
     if not url or not isinstance(url, str):
         raise SSRFBlocked("Empty or invalid URL")
     if len(url) > MAX_URL_LEN:
         raise SSRFBlocked(f"URL too long (max {MAX_URL_LEN} characters)")
 
-    # urlparse() and .port raise on a malformed IPv6 bracket or bad port.
+    # Both raise on a malformed URL.
     try:
         parsed = urlparse(url)
         scheme = (parsed.scheme or '').lower()
@@ -149,7 +148,7 @@ def validate_url(url: str) -> Tuple[str, str, int]:
             literal = ipaddress.ip_address(hostname)
             return url, str(literal), port
         except ValueError:
-            # Allowlisted by name, still resolved so there is an IP to pin.
+            # Still resolved: an IP is needed for pinning.
             try:
                 resolved = _resolve_all_ips(hostname, port)
                 return url, resolved[0][1], port
@@ -178,7 +177,7 @@ def validate_url(url: str) -> Tuple[str, str, int]:
         except ValueError:
             raise SSRFBlocked("Resolved to an unparseable address")
         if _ip_is_blocked(ip_obj):
-            # Anti-rebinding: one dangerous record rejects the whole host.
+            # One dangerous record rejects the whole host (DNS rebinding).
             raise SSRFBlocked(
                 "Host resolves to an internal/private/reserved address - blocked"
             )
@@ -192,7 +191,7 @@ def validate_url(url: str) -> Tuple[str, str, int]:
 
 
 class SSRFSafeAdapter(HTTPAdapter):
-    """Connect to a pre-validated IP while keeping the hostname for Host/SNI."""
+    """Connect to the checked IP, keep the hostname for Host and SNI."""
 
     def __init__(self, pinned_host: str, pinned_ip: str, *args, **kwargs):
         self._pinned_host = pinned_host.lower()
@@ -200,7 +199,6 @@ class SSRFSafeAdapter(HTTPAdapter):
         super().__init__(*args, **kwargs)
 
     def init_poolmanager(self, connections, maxsize, block=False, **pool_kwargs):
-        # Pinning happens in send() via a scoped create_connection swap.
         self.poolmanager = PoolManager(
             num_pools=connections, maxsize=maxsize, block=block, **pool_kwargs
         )
@@ -256,7 +254,6 @@ def _build_pinned_session(
 
 
 def _materialize_capped(resp: requests.Response, url: str) -> None:
-    """Buffer a streamed response body into ``resp``, capped at MAX_RESPONSE_BYTES."""
     declared = resp.headers.get('Content-Length')
     if declared is not None:
         try:
@@ -282,7 +279,7 @@ def _materialize_capped(resp: requests.Response, url: str) -> None:
     finally:
         resp.close()
 
-    # The two attributes `requests` sets on a cached body, so .content/.text/.json() work.
+    # What `requests` sets for a cached body.
     resp._content = bytes(buf)
     resp._content_consumed = True
 
@@ -298,13 +295,13 @@ def safe_get(
     user_agent: Optional[str] = None,
     **kwargs,
 ) -> requests.Response:
-    """GET that re-validates and re-pins every redirect hop."""
+    """Checks and pins every redirect hop again."""
     kwargs.pop('allow_redirects', None)
     if not verify:
         urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
     current_url = url
-    # Base session carries cookies; each hop gets a fresh pinned adapter (host/IP may differ).
+    # A new pinned adapter per hop: the IP may differ.
     base = session if session is not None else None
     if base is None:
         base = requests.Session()
@@ -333,7 +330,7 @@ def safe_get(
             if not location:
                 _materialize_capped(resp, validated_url)
                 return resp
-            # A hop's body is closed unread, so it cannot smuggle a huge body past the cap.
+            # Closed unread: a hop's body has no size cap.
             next_url = urljoin(validated_url, location)
             logger.debug(f"[ssrf_guard] redirect hop {hop}: {validated_url} -> {next_url}")
             current_url = next_url
@@ -356,7 +353,7 @@ def safe_session(
     user_agent: Optional[str] = None,
     verify: bool = False,
 ) -> Tuple[requests.Session, str]:
-    """(session, url) pinned to the url's IP for one request. Use safe_get for redirects."""
+    """For one request without redirects."""
     validated_url, pinned_ip, _port = validate_url(url)
     sess = _build_pinned_session(
         validated_url, pinned_ip, base_session=base_session, user_agent=user_agent

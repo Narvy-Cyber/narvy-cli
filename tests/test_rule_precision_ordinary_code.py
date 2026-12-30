@@ -1,4 +1,4 @@
-"""Rule precision fixes synced from the platform rule set (November 2026)."""
+"""Precision of the rule packs on ordinary code."""
 import json
 import os
 import subprocess
@@ -28,8 +28,6 @@ def _lines(hits, rule):
     return [line for r, line in hits if r == rule]
 
 
-# --- secrets: a PUBKEY name is a public key, not a secret ---------------------
-
 def test_high_entropy_exempts_pubkey_names(tmp_path):
     hits = _hits("web/secrets_supplement.yml", "AppConfig.kt", """\
         object AppConfig {
@@ -41,8 +39,6 @@ def test_high_entropy_exempts_pubkey_names(tmp_path):
         """.replace("FAKE_SIGNING_VALUE", "q9Xv2LmT8sKp" + "4RwZ7nYb3HcJ6dFg1AeU5oIiWxQz"), tmp_path)
     assert _lines(hits, "generic-high-entropy-assignment") == [5]
 
-
-# --- java: zip-slip needs a real zip entry, honours braceless checks ---------
 
 ZIP_RULE = "zip-entry-no-canonical-check"
 
@@ -133,8 +129,6 @@ def test_zip_slip_entry_sources_still_caught(tmp_path):
     assert _lines(hits, ZIP_RULE) == [9, 16, 21, 25, 31]
 
 
-# --- iOS: a UserDefaults key naming a setting ABOUT a secret is not the secret -
-
 def test_swift_userdefaults_skips_setting_names(tmp_path):
     hits = _hits("ios_swift.yml", "Settings.swift", """\
         import Foundation
@@ -172,8 +166,6 @@ def test_objc_userdefaults_skips_setting_names(tmp_path):
     assert len(rules) == 1
     assert sorted(f["line"] for f in run_rules_on_file(str(src), rules)) == [2, 3]
 
-
-# --- python: name-keyed deserialization rules count `request` only as input --
 
 PY_NAME_KEYED = """\
     import marshal

@@ -12,10 +12,6 @@ AS_OF = dt.date(2026, 10, 4)
 
 
 def assert_titles(r):
-    """Every result fixture in the suite goes through this: the title names
-    what was found for this status, the requirement keeps the rule, and the
-    two never coincide (engine 0.1.0 printed the requirement as the title of
-    a failure, which read as a contradiction)."""
     for d in (r.title, r.requirement):
         for lang in ("en", "fr"):
             assert d.get(lang), (r.check_id, r.status, d)

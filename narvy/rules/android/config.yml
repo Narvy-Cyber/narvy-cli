@@ -13,12 +13,12 @@
 - id: AND-CONF-002
   name: "Application Data Backup is Enabled"
   pattern: 'android:allowBackup\s*=\s*"true"'
-  severity: "HIGH"
+  severity: "MEDIUM"
   confidence: "HIGH"
   details:
     cwe: "CWE-530"
     masvs: "MSTG-STORAGE-8"
-    description: "The application's data can be backed up via ADB. If sensitive data is stored within the app, it can be extracted by anyone with physical access to the device."
+    description: "The app's data is included in backups. On an app that targets API 30 or lower, or is debuggable, anyone with the unlocked device and a USB cable can copy it (adb backup). Cloud backup and device-to-device transfer copy it too, except what backup rules leave out. What matters is whether the app stores sensitive data."
     recommendation: "If not required, set android:allowBackup to 'false'. If it is, use auto-backup rules to exclude sensitive data."
 - id: AND-CONF-003
   name: "Cleartext HTTP Traffic is Permitted"

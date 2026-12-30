@@ -1,14 +1,4 @@
-"""1.3.16: the bundled analysis tools keep their state under Narvy's own folders.
-
-1.3.15 let each tool write in the user's home, in folders named after the tool:
-a scan of an APK left a settings file (with a random user id) and a debug log
-quoting the scanned code, plus decompiler config and cache folders; `doctor`
-left the web engine's config and cache folders. Every web scan also asked the
-web engine's vendor for its latest versions.
-
-Each tool now gets, for its own subprocess only, settings, config and cache
-paths under $XDG_CACHE_HOME/narvy/tool-state/<tool>. Narvy's HOME is unchanged.
-"""
+"""The bundled analysis tools keep their state under Narvy's own folders."""
 from __future__ import annotations
 
 import json
@@ -61,8 +51,6 @@ def _state(h, tool):
     return str(h / ".cache" / "narvy" / "tool-state" / tool)
 
 
-# --- where the state goes ---------------------------------------------------
-
 def test_state_root_follows_xdg_cache_home(home, tmp_path, monkeypatch):
     assert tool_state.root() == str(home / ".cache" / "narvy" / "tool-state")
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "xdg"))
@@ -77,9 +65,7 @@ def test_code_engine_settings_go_under_narvy_and_its_log_is_discarded(home):
     for key, value in paths.items():
         assert env[key] == value
         assert value == os.devnull or value.startswith(state + os.sep), (key, value)
-    # The debug log quotes the scanned code: it is never written.
     assert os.devnull in paths.values()
-    # Still no version check and no metrics.
     assert all(env[k] == v for k, v in externals.ENGINE_ENV.items())
     assert os.environ["HOME"] == str(home)
     assert "HOME" not in env or env["HOME"] == str(home)
@@ -167,8 +153,6 @@ LATEST_TAG = "v10.0.0"
 
 
 def _web_scan(monkeypatch, legacy=(), install_works=True, seen_at_install=None, latest=LATEST_TAG):
-    """One passive web scan; every engine call and template install: [(cmd, env), ...], and
-    the result. 1.3.17: the templates come from GitHub, not from the engine's own installer."""
     calls = []
     monkeypatch.setattr(web_scanner, "_ssrf_validate", lambda t: None)
     monkeypatch.setattr(WebEngineScanner, "_resolve_redirect_target",
@@ -242,15 +226,12 @@ def test_fresh_templates_scan_asks_the_vendor_nothing(home, tmp_path, monkeypatc
     assert out["success"] and not _installs(calls)
     [scan] = _scans(calls)
     assert externals.WEB_ENGINE_NO_UPDATE_CHECK_FLAG in scan
-    # The engine's config is Narvy's, so the templates dir is named on every run.
     assert _templates_dir_of(scan) == legacy
     assert "-t" in scan
     assert calls[0][1].get("XDG_CONFIG_HOME") == os.path.join(_state(home, tool_state.WEB_ENGINE), "config")
 
 
 def test_first_web_scan_installs_templates_without_the_target_then_filters_them(home, monkeypatch):
-    """1.3.15 let the scan install the templates itself: the passive set of that first
-    run was never filtered to GET-only templates."""
     calls, out = _web_scan(monkeypatch)
     assert out["success"]
     [install] = _installs(calls)
@@ -264,8 +245,6 @@ def test_first_web_scan_installs_templates_without_the_target_then_filters_them(
 
 
 def test_failed_first_install_refuses_the_passive_scan(home, monkeypatch):
-    """No filtered set, no scan: an unfiltered passive run sent non-GET templates and
-    target data to outside hosts."""
     calls, out = _web_scan(monkeypatch, install_works=False)
     assert out["success"] is False
     assert "templates could not be installed" in out["error"]
@@ -364,7 +343,6 @@ def test_filter_without_a_templates_folder_keeps_nothing(home, monkeypatch):
     ("{{BaseURL}}/.env", True),
     ("{{RootURL}}/robots.txt", True),
     (" {{BaseURL}}///bin///querybuilder.feed.servlet", True),
-    # 1.3.17: a fixed scheme leaves an https target for http on the same port.
     ("http://{{Hostname}}/v1.24/version", False),
     ("{{Scheme}}://{{Hostname}}/v1.24/version", True),
     ("{{Scheme}}://{{Host}}:{{Port}}/x", True),
@@ -390,8 +368,6 @@ def test_extracted_value_sent_to_another_host_is_excluded(tmp_path):
     assert WebEngineScanner._template_is_get_only_uncached(str(f)) is False
 
 
-# --- the real tools, when this machine has them -----------------------------
-
 def test_real_code_engine_leaves_only_narvy_in_home(home, tmp_path):
     if not code_engine.is_available():
         pytest.skip("code engine not installed")
@@ -407,7 +383,6 @@ def test_real_code_engine_leaves_only_narvy_in_home(home, tmp_path):
     assert proc.returncode in (0, 1), proc.stderr[-2000:]
     assert len(json.loads(proc.stdout)["results"]) == 1
     _only_narvy_left(home)
-    # No settings with a random id in HOME; the debug log is nowhere.
     state = _state(home, tool_state.CODE_ENGINE)
     assert not any(f.endswith(".log") for f in _tree(state)), _tree(state)
 
@@ -422,8 +397,6 @@ def test_real_decompiler_leaves_only_narvy_in_home(home, tmp_path, monkeypatch):
     binary = _decompiler_bin()
     if not binary or not shutil.which("java"):
         pytest.skip("decompiler or Java not installed")
-    # Java takes its home from the account, not $HOME: pin it to the test HOME,
-    # as on a machine where the two agree.
     monkeypatch.setenv("JAVA_TOOL_OPTIONS", f"-Duser.home={home}")
     smali = tmp_path / "A.smali"
     smali.write_text(".class public LA;\n.super Ljava/lang/Object;\n")
@@ -447,8 +420,6 @@ def test_real_web_engine_version_check_leaves_only_narvy_in_home(home):
     _only_narvy_left(home)
     assert _tree(_state(home, tool_state.WEB_ENGINE)), "the web engine wrote its folders elsewhere"
 
-
-# --- release text -------------------------------------------------------------
 
 def _third_party_names():
     names = {externals.ENGINE_EXE, externals.DECOMPILER_EXE, externals.WEB_ENGINE_EXE,

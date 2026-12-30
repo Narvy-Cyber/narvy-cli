@@ -1,21 +1,6 @@
-"""Vulnerability database client: local database by default, network API only with --vulndb-api.
+"""Vulnerability lookups: in the local database, or over the network with --vulndb-api.
 
-Default (LocalVulnDBClient): every lookup is answered from the vulnerability database
-downloaded per ecosystem by vulndb_local; no package name leaves the machine.
-
-With --vulndb-api (VulnDBClient): the previous behaviour. Package names, ecosystems
-and versions are sent to Narvy's EU-hosted vulnerability database mirror, or to NARVY_VULNDB_API_URL
-(never code, file paths or findings).
-
-Endpoint configuration for --vulndb-api (environment):
-
-- ``NARVY_VULNDB_API_URL``: either a base URL (``https://host/path``; ``/query`` and
-  ``/querybatch`` are appended) or, as in earlier releases, the full single
-  query URL ending in ``/query`` (used as-is; the batch URL is derived from
-  the same base). Example: ``NARVY_VULNDB_API_URL=https://vulndb.example.com/v1``.
-- ``NARVY_VULNDB_BATCH_API_URL``: optional explicit batch URL (full URL ending in
-  ``/querybatch``, or a base that gets ``/querybatch`` appended). When unset
-  the batch URL follows ``NARVY_VULNDB_API_URL``.
+NARVY_VULNDB_API_URL and NARVY_VULNDB_BATCH_API_URL replace the default address.
 """
 
 from __future__ import annotations
@@ -44,27 +29,20 @@ DEFAULT_VULNDB_BASE_URL = "https://narvy.io/api/v1/vulndb"
 SNAPSHOT_HEADER = "X-Narvy-Vulndb-Snapshot"
 SNAPSHOT_AGE_HEADER = "X-Narvy-Vulndb-Snapshot-Age-Hours"
 
-# The mirror answers at most this many queries per /querybatch call.
+# Most queries the server takes in one call.
 MAX_BATCH_QUERIES = 1000
-# Stay under the mirror's ~1 MB request body cap.
+# The server refuses a body over about 1 MB.
 MAX_BATCH_BODY_BYTES = 900_000
 
-# Most unique dependencies one scan sends to the database (same cap as the
-# Narvy platform). The batch pre-filter carries them in MAX_BATCH_QUERIES
-# chunks; anything over the cap is reported as a partial check, never dropped
-# silently.
 MAX_DEPENDENCIES_PER_SCAN = 20_000
 
-# Client-side pacing under the Narvy endpoint's per-IP limits (600 /query and
-# 30 /querybatch per minute, 20 requests/s at the front proxy), so a large
-# scan slows down instead of tripping its own 429. Other servers are not paced.
+# Stay under the limits of the server.
 _PACE_WINDOW_SECONDS = 60.0
 _PACE_PER_WINDOW = {"query": 500, "batch": 25}
 _PACE_MIN_INTERVAL_SECONDS = 0.06
 
-# One bounded retry on 429, honouring Retry-After up to this many seconds.
+# Longest wait after a 429, in seconds.
 _RETRY_AFTER_CAP_SECONDS = 10.0
-# Reason carried by VulnDBUnavailable when no request was sent because the circuit is open.
 _CIRCUIT_OPEN = "circuit_open"
 _MAX_RETRIES_PER_CLIENT = 5
 
@@ -80,7 +58,7 @@ def resolve_vulndb_endpoints(
     api_env: Optional[str] = None,
     batch_env: Optional[str] = None,
 ) -> Tuple[str, str]:
-    """(query_url, batch_url) from NARVY_VULNDB_API_URL / NARVY_VULNDB_BATCH_API_URL values (None = unset)."""
+    """(query_url, batch_url), None meaning unset."""
     api_env = (api_env or "").strip()
     batch_env = (batch_env or "").strip()
     if not api_env:
@@ -109,7 +87,6 @@ def endpoints_from_env() -> Tuple[str, str]:
 
 
 def is_narvy_endpoint(url: str) -> bool:
-    """True when `url` is the default Narvy EU mirror."""
     return url.rstrip("/").startswith(DEFAULT_VULNDB_BASE_URL + "/") or url.rstrip("/") == DEFAULT_VULNDB_BASE_URL
 
 
@@ -125,7 +102,6 @@ LOCAL_BATCH_URL = "local:vulndb/querybatch"
 
 
 def egress_notice(url: Optional[str] = None) -> str:
-    """The line printed when the dependency check starts, naming where it sends data."""
     url = url or endpoints_from_env()[0]
     if url == LOCAL_QUERY_URL:
         return "Checking dependencies against the local vulnerability database (nothing is sent)..."
@@ -136,21 +112,16 @@ def egress_notice(url: Optional[str] = None) -> str:
             f"(NARVY_VULNDB_API_URL; sends package names and versions only, never code)...")
 
 
-# Module-level values kept for callers that read them; resolved at import.
 VULNDB_API_URL, VULNDB_BATCH_URL = endpoints_from_env()
 
 _DEFAULT_CACHE_PATH = Path.home() / ".narvy" / "vulndb_cache.db"
 
 DEFAULT_TTL_SECONDS = 7 * 24 * 3600
 
-# CVE ids older than modern mobile package managers are noise.
+# Older ids are noise for mobile libraries.
 MIN_CVE_YEAR = 2010
 
-# Ecosystems the Narvy mirror carries. The database has no "CocoaPods" ecosystem
-# (rejected as invalid); Swift packages live under "SwiftURL", keyed by the
-# bare `github.com/<owner>/<repo>` path. A query for any other ecosystem is
-# not sent (the mirror would reject the whole batch) and the dependency is
-# counted as unverified, never as clean.
+# Swift packages are listed as "SwiftURL". Any other ecosystem is not sent.
 ECOSYSTEMS = {
     "Maven",
     "PyPI",
@@ -163,10 +134,7 @@ ECOSYSTEMS = {
     "SwiftURL",
     "OSS-Fuzz",
 }
-# Answered by the local database only (downloaded from the public vulnerability database
-# export). The Narvy EU mirror does not carry them, and a custom
-# NARVY_VULNDB_API_URL may not either: with --vulndb-api they stay unverified and are
-# never sent.
+# Only in the local database.
 LOCAL_ONLY_ECOSYSTEMS = {"Pub"}
 
 
@@ -187,19 +155,12 @@ _SEVERITY_BUCKETS = [
 ]
 
 
-# CWE of a vulnerable third-party dependency, the same pair as the hosted
-# Narvy service:
-# CWE-1395 "Dependency on Vulnerable Third-Party Component" (the MITRE
-# weakness); CWE-1035 (OWASP Top Ten 2017 A9, a category) as the secondary
-# for the compliance matrices keyed on it.
 SCA_DEPENDENCY_CWE = "CWE-1395"
 SCA_DEPENDENCY_CWE_SECONDARY = "CWE-1035"
 
 
 @dataclass
 class VulnDBFinding:
-    """Normalized database record, ready to merge into the CLI finding schema."""
-
     rule_id: str = "SCA-VULNERABLE-LIBRARY"
     title: str = ""
     cve: str = ""
@@ -217,12 +178,11 @@ class VulnDBFinding:
     package_name: str = ""
     package_version: str = ""
     ecosystem: str = ""
-    # SCA severity calibration inputs, read like the hosted service's:
-    # the reviewed label when the record has one, the CVSS v3 vector (v4
-    # when no v3) and the Go import paths the advisory lists.
+    # Severity given by a reviewer, CVSS vector and Go packages concerned.
     reviewed_severity: str = ""
     cvss_vector: str = ""
     affected_imports: List[str] = field(default_factory=list)
+    record: Dict[str, Any] = field(default_factory=dict, repr=False)
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -257,8 +217,6 @@ class VulnDBFinding:
 
 
 class VulnDBCache:
-    """Thread-safe SQLite cache for vulnerability database responses, opened per call."""
-
     _SCHEMA = """
         CREATE TABLE IF NOT EXISTS vulndb_cache (
             package TEXT NOT NULL,
@@ -325,7 +283,7 @@ class VulnDBCache:
             return None
 
     def get_stale(self, package: str, version: str, ecosystem: str) -> Optional[List[Dict[str, Any]]]:
-        """Cached response ignoring the TTL, for the offline fallback path."""
+        """Whatever its age, for use offline."""
         with self._lock, self._connect() as conn:
             row = conn.execute(
                 "SELECT response FROM vulndb_cache "
@@ -372,7 +330,7 @@ def _vulndb_severity_to_ours(score: float) -> str:
 
 
 def _cvss3_base_score(vector: str) -> float:
-    """CVSS v3.x base score from a vector string (FIRST.org formula), 0.0 on error."""
+    """0.0 on error."""
     import math
     try:
         parts = vector.split("/")
@@ -406,7 +364,7 @@ def _cvss3_base_score(vector: str) -> float:
             return 0.0
 
         exploitability = 8.22 * av * ac * pr * ui  # type: ignore[operator]
-        iss = 1 - ((1 - c) * (1 - i) * (1 - a))    # type: ignore[operator]
+        iss = 1 - ((1 - c) * (1 - i) * (1 - a))  # type: ignore[operator]
 
         if scope == "U":
             impact = 6.42 * iss
@@ -494,7 +452,7 @@ def _pick_fixed_version(
     package_name: str,
     installed_version: str,
 ) -> Optional[str]:
-    """Lowest fixed version above the installed one (ECOSYSTEM then SEMVER, never GIT)."""
+    """Lowest fixed version above the installed one."""
     inst_key = _version_key(installed_version)
     _TYPE_RANK = {"ECOSYSTEM": 0, "SEMVER": 1}
     candidates = []
@@ -530,7 +488,7 @@ def _parse_vulndb_vuln(
     package_version: str,
     ecosystem: str,
 ) -> Optional[VulnDBFinding]:
-    """One raw database record as a VulnDBFinding, or None if it is filtered out."""
+    """None when the record is filtered out."""
     advisory_id = raw.get("id", "")
     aliases = raw.get("aliases", []) or []
 
@@ -576,7 +534,6 @@ def _parse_vulndb_vuln(
 
     fixed_version: Optional[str] = _pick_fixed_version(raw, package_name, package_version)
 
-    # ---- Calibration inputs (same reading as the platform's vulndb_client) ----
     reviewed_severity = ""
     if str(advisory_id).startswith("GHSA-"):
         _lbl = str((raw.get("database_specific") or {}).get("severity") or "").upper()
@@ -631,17 +588,12 @@ def _parse_vulndb_vuln(
         reviewed_severity=reviewed_severity,
         cvss_vector=cvss_vector,
         affected_imports=affected_imports,
+        record=raw,
     )
 
 
 class VulnDBClient:
-    """Vulnerability database client with cache, offline fallback and a querybatch pre-filter.
-
-    Any answer that is not a usable 200 (unreachable, 503 stale/unavailable
-    mirror, 429 after one bounded retry, 400, malformed JSON) is a failure:
-    the affected dependencies are counted as unresolved so the scan reports
-    SCA as incomplete. Nothing here turns a failure into "no vulnerabilities".
-    """
+    """Anything but a usable answer is a failure: it never means "no vulnerabilities"."""
 
     def __init__(
         self,
@@ -655,14 +607,12 @@ class VulnDBClient:
     ):
         env_query, env_batch = endpoints_from_env()
         if api_url and not batch_url:
-            # A caller-supplied query URL derives its batch URL from the same base.
             api_url, batch_url = resolve_vulndb_endpoints(api_url, None)
         self.api_url = api_url or env_query
         self.batch_url = batch_url or env_batch
         self.timeout = timeout
         self.cache = cache or VulnDBCache()
-        # Coverage counters: tell "0 CVEs because the database said so" from
-        # "0 because it could not answer".
+        # Tells "0 CVE" from "no answer".
         self.batch_failures = 0
         self.query_failures_no_cache = 0
         self.unsupported_ecosystem_skips = 0
@@ -671,10 +621,10 @@ class VulnDBClient:
         self.last_error_detail: Optional[str] = None
         self.snapshot_utc: Optional[str] = None
         self.snapshot_age_hours: Optional[float] = None
-        # Once the server is down/stale/rate-limiting, stop asking for this run.
+        # Stop asking once the server is down.
         self._circuit_open = False
         self._retries_used = 0
-        # One log line per failure kind per run, not one per dependency.
+        # One log line per kind of failure.
         self._logged_kinds: set = set()
         self.skipped_after_circuit = 0
         self._sleep = sleep or time.sleep
@@ -690,7 +640,6 @@ class VulnDBClient:
             }
         )
 
-    # -- transport -------------------------------------------------------
 
     def _fail(self, kind: str, detail: str = "", trip: bool = False) -> None:
         self.last_error = kind
@@ -706,7 +655,6 @@ class VulnDBClient:
             )
 
     def _log_once(self, kind: str, message: str) -> None:
-        """First occurrence of `kind` at WARNING, the rest at DEBUG (counted anyway)."""
         if kind in self._logged_kinds:
             logger.debug(message)
             return
@@ -746,7 +694,6 @@ class VulnDBClient:
         return max(0.0, min(wait, _RETRY_AFTER_CAP_SECONDS))
 
     def _pace(self, url: str) -> None:
-        """Wait, if needed, so requests to the Narvy endpoint stay under its per-IP limits."""
         if not is_narvy_endpoint(url):
             return
         kind = "batch" if url.rstrip("/").endswith("/querybatch") else "query"
@@ -772,7 +719,6 @@ class VulnDBClient:
         self._last_sent = now
 
     def _post(self, url: str, body: Dict[str, Any]) -> Dict[str, Any]:
-        """POST and return the JSON body of a 200, else raise VulnDBUnavailable."""
         if self._circuit_open:
             raise VulnDBUnavailable(_CIRCUIT_OPEN)
         attempt = 0
@@ -801,7 +747,7 @@ class VulnDBClient:
                 self._fail(kind, str(err.get("message") or "HTTP 503"), trip=True)
                 raise VulnDBUnavailable(kind)
             if status == 413:
-                # Not a server outage: the batch is split and retried by the caller.
+                # The caller splits the batch and tries again.
                 err = self._error_json(resp)
                 self._fail("too_large", str(err.get("message") or "HTTP 413"))
                 raise VulnDBTooLarge("too_large")
@@ -810,7 +756,7 @@ class VulnDBClient:
                 self._fail("bad_request", str(err.get("message") or "HTTP 400"))
                 raise VulnDBUnavailable("bad_request")
             if isinstance(status, int) and status >= 400:
-                # 404 = no such endpoint (wrong NARVY_VULNDB_API_URL): every later call would fail too.
+                # 404: wrong address, every call would fail.
                 self._fail(f"http_{status}", f"HTTP {status}", trip=True)
                 raise VulnDBUnavailable(f"http_{status}")
             try:
@@ -824,7 +770,6 @@ class VulnDBClient:
                 raise VulnDBUnavailable("invalid_response")
             return payload
 
-    # -- lookups ---------------------------------------------------------
 
     def supports_ecosystem(self, ecosystem: str) -> bool:
         return ecosystem in ECOSYSTEMS
@@ -843,11 +788,10 @@ class VulnDBClient:
         ecosystem: str = "Maven",
         use_cache: bool = True,
     ) -> List[VulnDBFinding]:
-        """Vulnerabilities for `package_name@version`; falls back to stale cache when offline."""
+        """An old cached answer is used when offline."""
         if not package_name or not version:
             return []
         if not self.supports_ecosystem(ecosystem):
-            # Not carried by the database: never sent, never reported clean.
             self._log_once(f"unsupported:{ecosystem}",
                            f"vulndb: ecosystem '{ecosystem}' is not covered by the vulnerability "
                            f"database; its dependencies are left unverified")
@@ -873,7 +817,6 @@ class VulnDBClient:
             if str(exc) == _CIRCUIT_OPEN:
                 self.skipped_after_circuit += 1
             elif not self._circuit_open:
-                # Per-dependency failure that did not take the database down (400, bad JSON).
                 self._log_once(f"query:{exc}", f"vulnerability database query failed for {package_name}@{version}: {exc}")
             stale = self.cache.get_stale(package_name, version, ecosystem)
             if stale is not None:
@@ -881,7 +824,7 @@ class VulnDBClient:
                                "dependencies (vulnerability database unavailable)")
                 self.stale_cache_served += 1
                 return self._parse_all(stale, package_name, version, ecosystem)
-            # Failed and nothing cached: this dependency is UNKNOWN, not clean.
+            # No answer and nothing cached: unknown, not clean.
             self.query_failures_no_cache += 1
             return []
 
@@ -890,15 +833,7 @@ class VulnDBClient:
 
     def query_dict(self, package_name: str, version: str, ecosystem: str = "Maven",
                    platform_grouping: bool = False) -> List[Dict[str, Any]]:
-        """One dict per CVE (the database lists one CVE under several advisory ids:
-        GHSA / PYSEC / CVE).
-
-        Default: the first record of each CVE. ``platform_grouping``: the
-        record the platform keeps (web_sca._finding_from_vulndb_group): the
-        reviewed one when there is one, else the highest CVSS; each
-        dict then also carries ``mirror_worst_severity``, the worst rating
-        across that CVE's records, and ``advisory_worst_severity``, the worst
-        across every record of the package (the calibration's ceiling)."""
+        """One dict per CVE. ``platform_grouping`` keeps its reviewed record, else the most severe one."""
         found = list(self.query(package_name, version, ecosystem))
         if not platform_grouping:
             out: List[Dict[str, Any]] = []
@@ -909,7 +844,7 @@ class VulnDBClient:
                     continue
                 seen.add(key)
                 out.append(f.to_dict())
-            return out
+            return self._with_common_fix(out, found, package_name, version, ecosystem)
         from . import severity_calibration as _cal
         advisory_worst = _cal.worst(_cal.canonical(f.severity) for f in found)
         by_key: Dict[Any, VulnDBFinding] = {}
@@ -931,11 +866,29 @@ class VulnDBClient:
             d["mirror_worst_severity"] = group_worst[key]
             d["advisory_worst_severity"] = advisory_worst
             out.append(d)
+        return self._with_common_fix(out, found, package_name, version, ecosystem)
+
+    def _package_records(self, package_name: str, ecosystem: str) -> List[Dict[str, Any]]:
+        """Every advisory of a package, whatever the version, when it costs no request."""
+        return []
+
+    def may_have_advisories(self, package_name: str, ecosystem: str) -> bool:
+        """False only when it is certain that no advisory names the package."""
+        return True
+
+    def _with_common_fix(self, out: List[Dict[str, Any]], found: List[VulnDBFinding], package_name: str,
+                         version: str, ecosystem: str) -> List[Dict[str, Any]]:
+        """Adds the version that closes all the advisories, and their number."""
+        from .fix_version import closes_all
+        if out:
+            records = [f.record for f in found] + self._package_records(package_name, ecosystem)
+            best = closes_all(ecosystem, package_name, version, records)
+            for d in out:
+                d.update(fix_all_version=best, advisory_count=len(out))
         return out
 
     @staticmethod
     def _chunks(queries: List[Dict[str, Any]], pkgs: List[tuple], size: int):
-        """Split into chunks of at most `size` queries and MAX_BATCH_BODY_BYTES of JSON."""
         size = max(1, min(size, MAX_BATCH_QUERIES))
         i = 0
         while i < len(queries):
@@ -951,20 +904,14 @@ class VulnDBClient:
         ecosystem: str = "Maven",
         batch_size: int = MAX_BATCH_QUERIES,
     ) -> Dict[tuple, bool]:
-        """Pre-filter (name, version) tuples through the id-only batch endpoint.
-
-        False means the database answered "no known vulnerability". Anything
-        it did not answer is True, so query() runs and records the failure.
-        """
+        """False: no known vulnerability. True: maybe, or no answer."""
         result = {pkg: False for pkg in packages}
         if not packages:
             return result
         if not self.supports_ecosystem(ecosystem):
-            # Defer to query(), which counts them unverified without sending.
             return {pkg: True for pkg in packages}
 
-        # Mark cached packages True so query() still runs (from cache); False would
-        # silently drop their CVEs for the whole cache TTL.
+        # False would hide the CVEs of a cached package.
         uncached = []
         for pkg in packages:
             if self.cache.get(pkg[0], pkg[1], ecosystem) is not None:
@@ -985,7 +932,7 @@ class VulnDBClient:
 
     def _batch_chunk(self, start: int, chunk_queries: List[Dict[str, Any]], chunk: List[tuple],
                      result: Dict[tuple, bool]) -> None:
-        """One batch request; a 413 splits it in halves and retries, down to one query."""
+        """A 413 splits the batch in halves, down to one query."""
         try:
             data = self._post(self.batch_url, {"queries": chunk_queries})
         except VulnDBTooLarge:
@@ -994,8 +941,6 @@ class VulnDBClient:
                 self._batch_chunk(start, chunk_queries[:mid], chunk[:mid], result)
                 self._batch_chunk(start + mid, chunk_queries[mid:], chunk[mid:], result)
                 return
-            # A single query still too large: unanswered. query() decides, and
-            # counts it unresolved if it also fails.
             self._log_once("batch:too_large", "vulnerability database batch query too large even alone")
             self.batch_failures += 1
             result[chunk[0]] = True
@@ -1004,15 +949,13 @@ class VulnDBClient:
             if str(exc) != _CIRCUIT_OPEN and not self._circuit_open:
                 self._log_once(f"batch:{exc}", f"vulnerability database batch query failed: {exc}")
             self.batch_failures += 1
-            # Unknown for this chunk: defer to query() rather than under-report.
             for pkg in chunk:
                 result[pkg] = True
             return
         results = data.get("results", []) or []
         if not isinstance(results, list):
             results = []
-        # A short/empty results array leaves some queried deps unanswered:
-        # mark each unresolved (defer to query()) so the coverage gate sees it.
+        # A short answer leaves some dependencies unknown.
         incomplete = False
         for idx in range(len(chunk)):
             r = results[idx] if idx < len(results) else None
@@ -1032,7 +975,6 @@ class VulnDBClient:
         }
 
     def coverage_stats(self, before: Optional[Dict[str, int]] = None) -> Dict[str, Any]:
-        """SCA stats fields for the lookups made since `before` (a counters() snapshot)."""
         before = before or {"unresolved": 0, "unsupported": 0, "stale": 0}
         now = self.counters()
         unresolved = now["unresolved"] - before.get("unresolved", 0)
@@ -1056,7 +998,6 @@ class VulnDBClient:
 
 
 def coverage_before(client: Any) -> Dict[str, int]:
-    """counters() for a real client, zeros for a duck-typed stub."""
     fn = getattr(client, "counters", None)
     if callable(fn):
         return fn()
@@ -1108,10 +1049,7 @@ def _unpack_query(q: Dict[str, Any]) -> Tuple[str, str, str]:
 
 
 class LocalVulnDBClient(VulnDBClient):
-    """Same interface and coverage accounting as VulnDBClient, answered from the
-    local per-ecosystem database. A missing database (offline, download failed)
-    leaves the affected dependencies unresolved, never clean, and never falls
-    back to a network API."""
+    """Answers from the local database, never from the network. No database: unknown, not clean."""
 
     def __init__(self, store=None, offline: bool = False, notify=None, **kw):
         from . import vulndb_local
@@ -1131,7 +1069,7 @@ class LocalVulnDBClient(VulnDBClient):
             self._failed_ecosystems.append(eco)
         self._fail(exc.kind, str(exc))
         self._log_once("localdb:%s" % eco, "vulndb: %s" % exc)
-        # One line per ecosystem is enough; skip the generic per-batch/per-query ones.
+        # One line per ecosystem is enough.
         self._logged_kinds.update({"batch:%s" % exc.kind, "query:%s" % exc.kind})
         raise VulnDBUnavailable(exc.kind) from exc
 
@@ -1146,8 +1084,7 @@ class LocalVulnDBClient(VulnDBClient):
         return db
 
     def _lookup(self, eco: str, name: str, version: str, records: bool):
-        """(ids, records or {id: modified}). A damaged file is moved aside and
-        downloaded again once; if that fails the lookup is unresolved."""
+        """A damaged file is downloaded again once."""
         from .vulndb_local import LocalDBError
         for attempt in (0, 1):
             db = self._db(eco)
@@ -1166,6 +1103,21 @@ class LocalVulnDBClient(VulnDBClient):
                 self._stale_keys.add((eco, name, version))
             return ids, extra
         raise VulnDBUnavailable("local_db_corrupt")
+
+    def _package_records(self, package_name: str, ecosystem: str) -> List[Dict[str, Any]]:
+        from .vulndb_local import LocalDBError
+        try:
+            db = self._db(ecosystem)
+            return db.get_records(db.match_ids(ecosystem, package_name))
+        except (LocalDBError, VulnDBUnavailable):
+            return []
+
+    def may_have_advisories(self, package_name: str, ecosystem: str) -> bool:
+        from .vulndb_local import LocalDBError
+        try:
+            return bool(self._db(ecosystem).match_ids(ecosystem, package_name))
+        except (LocalDBError, VulnDBUnavailable):
+            return True
 
     def _post(self, url: str, body: Dict[str, Any]) -> Dict[str, Any]:
         if url == self.batch_url:
@@ -1215,7 +1167,6 @@ _default_mode: Dict[str, Any] = {"api": False, "offline": False, "notify": None}
 
 
 def configure(api: bool = False, offline: bool = False, notify=None) -> None:
-    """Pick the backend of get_default_client(): local database (default) or network API."""
     global _default_client
     if api and offline:
         raise ValueError("--vulndb-api and --offline are mutually exclusive")
@@ -1225,7 +1176,7 @@ def configure(api: bool = False, offline: bool = False, notify=None) -> None:
 
 
 def is_offline() -> bool:
-    """True when the scan runs with --offline (no network call of any kind)."""
+    """No network call of any kind."""
     return bool(_default_mode["offline"])
 
 

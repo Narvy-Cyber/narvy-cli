@@ -1,7 +1,4 @@
-"""Google Play readiness checks. Each check reads facts from the binary and
-compares them to a requirement transcribed in data/play.py. A check never
-infers intent: if the binary does not settle the question, the verdict is
-"not_determined"."""
+"""Google Play checks. What the package does not settle is "not_determined"."""
 from __future__ import annotations
 
 import datetime as dt
@@ -17,7 +14,6 @@ from .xmlmodel import Element, Value, K_BOOL, K_INT, K_REF, K_STRING
 COMPONENT_TAGS = ("activity", "service", "receiver")
 
 
-# ---------------------------------------------------------------- helpers
 def _resolve(app: AndroidApp, v: Optional[Value], depth: int = 0) -> List[Value]:
     if v is None:
         return []
@@ -30,7 +26,7 @@ def _resolve(app: AndroidApp, v: Optional[Value], depth: int = 0) -> List[Value]
 
 
 def resolve_bool(app: AndroidApp, v: Optional[Value]) -> Tuple[Optional[bool], str]:
-    """(value, textual evidence). value None = absent or not determinable."""
+    """(value, evidence). None = absent or not determinable."""
     if v is None:
         return None, "absent"
     vals = _resolve(app, v)
@@ -79,8 +75,7 @@ def application(app: AndroidApp) -> Optional[Element]:
 
 
 def sdk_levels(app: AndroidApp) -> Tuple[Optional[int], Optional[int], str]:
-    """(minSdk, targetSdk, evidence). Defaults follow the <uses-sdk> docs:
-    minSdkVersion defaults to 1, targetSdkVersion defaults to minSdkVersion."""
+    """(minSdk, targetSdk, evidence), with the documented <uses-sdk> defaults."""
     uses = app.manifest.find_children("uses-sdk")
     if not uses:
         return 1, 1, "<uses-sdk> absent (Android defaults: minSdkVersion=1, targetSdkVersion=minSdkVersion)"
@@ -117,7 +112,6 @@ def _pl(n: int, one: str, many: str) -> str:
     return (one if n == 1 else many).format(n=n)
 
 
-# ---------------------------------------------------------------- form factor
 def form_factor(app: AndroidApp) -> Tuple[Optional[str], str]:
     feats = []
     for el in app.manifest.find_children("uses-feature"):
@@ -138,7 +132,6 @@ def form_factor(app: AndroidApp) -> Tuple[Optional[str], str]:
     return "phone", "no Wear OS / Automotive / TV required feature: phone and tablet rule"
 
 
-# ---------------------------------------------------------------- checks
 REQ_TARGET = _t("Target API level meets Google Play's current requirement",
                   "Le niveau d'API cible respecte l'exigence actuelle de Google Play")
 
@@ -211,7 +204,6 @@ def check_16kb_elf(app: AndroidApp, as_of: dt.date) -> Result:
         try:
             head = lib.read_head(65536)
             if head[:4] != b"\x7fELF":
-                # Not loaded by the system dynamic linker (Google's check script only inspects ELF files).
                 skipped.append(Evidence(lib.display, "not an ELF file, skipped", f"magic {head[:4].hex()}"))
                 continue
             try:
@@ -471,7 +463,6 @@ def check_fgs(app: AndroidApp, as_of: dt.date) -> List[Result]:
                             title=title))
         return out
 
-    # 1. FOREGROUND_SERVICE requested but no service declares any type
     if not has_fgs_perm:
         out.append(make("PLAY-FGS-TYPE", NOT_APPLICABLE, INFO, REQ_FGS, P.FGS_URL,
                         "The app does not request android.permission.FOREGROUND_SERVICE.",
@@ -507,7 +498,6 @@ def check_fgs(app: AndroidApp, as_of: dt.date) -> List[Result]:
                         title=_t("FOREGROUND_SERVICE requested, no service declares a type",
                                  "FOREGROUND_SERVICE demandée, aucun service ne déclare de type")))
 
-    # 2. per-type permission
     missing: List[Evidence] = []
     for s, types, _ev in typed:
         if not has_fgs_perm:
@@ -539,7 +529,6 @@ def check_fgs(app: AndroidApp, as_of: dt.date) -> List[Result]:
                         title=_t("Each foreground service type has its permission",
                                  "Chaque type de service de premier plan a sa permission")))
 
-    # 3. Play Console declaration
     if typed:
         all_types = sorted({t for _s, ts, _e in typed for t in ts})
         short = ", ".join(all_types[:3]) + (f" +{len(all_types) - 3}" if len(all_types) > 3 else "")
@@ -777,14 +766,7 @@ def check_cleartext(app: AndroidApp, as_of: dt.date) -> Result:
                 title=_t("Cleartext HTTP not allowed", "HTTP en clair non autorisé"))
 
 
-# ---------------------------------------------------------------- policy changes of 2027-01-27
-# Four Google Play policy changes take effect on P.POLICY_2027_DATE. Before that
-# date a finding is worded "Required from <date>"; from that date it states the
-# requirement in force. None of them can be a blocker: what Google requires
-# (a declaration it approves, or a use it no longer allows) is not in the
-# binary. When the manifest settles the question, the check fails as a
-# warning; when the answer depends on how the app uses a permission or a
-# service, it is not determined.
+# Never a blocker: the package cannot show the declaration Google asks for.
 
 def _policy_titles(as_of: dt.date, en_before: str, fr_before: str, en_after: str, fr_after: str):
     if as_of < P.POLICY_2027_DATE:
@@ -961,12 +943,7 @@ _LOCATION_PERMS = ("android.permission.ACCESS_FINE_LOCATION", "android.permissio
 
 
 def check_fgs_geofencing(app: AndroidApp, as_of: dt.date) -> Result:
-    """Android 10 (API 29) requires foregroundServiceType="location" on a
-    foreground service that reads the location, so from target 29 the location
-    services are visible in the manifest. Below 29, or when a type is
-    unresolved, a foreground service could read the location without saying
-    so: not determined when the app holds both FOREGROUND_SERVICE and a
-    location permission."""
+    """From target 29, location services must be declared in the manifest."""
     cid = "PLAY-FGS-GEOFENCING"
     extra = [P.GEOFENCE_API_URL, P.FGS_PLAY_URL, P.POLICY_DEADLINES_URL]
     a = application(app)

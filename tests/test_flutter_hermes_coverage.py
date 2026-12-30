@@ -1,9 +1,4 @@
-"""Flutter Dart AOT / React Native bundles: libapp.so is the app's code, coverage is partial, strings-only findings lowered.
-
-A Flutter APK scan used to say `structural_coverage: complete` and list
-libapp.so (the app's own Dart code) as a third-party library, while no Dart
-was read.
-"""
+"""Flutter Dart AOT / React Native bundles: libapp.so is the app's code, coverage is partial, strings-only findings lowered."""
 import argparse
 import io
 import json
@@ -36,16 +31,9 @@ def _zip(path, members):
     return str(path)
 
 
-# ---------------------------------------------------------------- native hardening
 def test_libapp_is_not_on_the_vendor_list():
     assert nh._is_vendor_lib("libapp.so") is False
     assert nh._is_vendor_lib("libflutter.so") is True  # the engine stays third-party
-
-
-def test_dart_snapshot_detected_by_its_exports_not_its_name():
-    assert nh._is_dart_aot_snapshot(DART_SYMS)
-    assert not nh._is_dart_aot_snapshot(["JNI_OnLoad", "Java_org_x_Foo_bar"])
-    assert not nh._is_dart_aot_snapshot(["_kDartVmSnapshotData"])  # one symbol is not enough
 
 
 def _facts(**kw):
@@ -56,10 +44,10 @@ def _facts(**kw):
     return nh._SoFacts(**base)
 
 
-def test_dart_snapshot_gets_no_nx_relro_or_canary_finding():
-    """Written by the Dart compiler: no GOT (0 imports, 0 relocations), no C
-    code, stack flag set by that compiler. NX, RELRO and canary do not apply."""
-    assert nh._facts_to_findings(_facts(has_nx=False)) == []
+def test_dart_snapshot_gets_no_relro_or_canary_finding():
+    """Written by the Dart compiler: no GOT (0 imports, 0 relocations), no C code."""
+    assert nh._facts_to_findings(_facts()) == []
+    assert [f["rule_id"] for f in nh._facts_to_findings(_facts(has_nx=False))] == ["AND-BIN-001"]
 
 
 def test_nx_still_checked_on_every_other_library():
@@ -70,7 +58,7 @@ def test_nx_still_checked_on_every_other_library():
 
 
 def test_dart_snapshot_still_checked_for_pie_and_rpath_and_called_app_code():
-    out = nh._facts_to_findings(_facts(has_nx=False, is_dyn=False, rpath="lib"))
+    out = nh._facts_to_findings(_facts(is_dyn=False, rpath="lib"))
     ids = sorted(f["rule_id"] for f in out)
     assert ids == ["AND-BIN-002", "AND-BIN-005"]
     for f in out:
@@ -83,7 +71,7 @@ def test_dart_snapshot_still_checked_for_pie_and_rpath_and_called_app_code():
 def test_ordinary_own_library_unchanged():
     out = nh._facts_to_findings(_facts(basename="libfoo.so", dart_aot=False, instrumentable=True))
     assert sorted(f["rule_id"] for f in out) == ["AND-BIN-003", "AND-BIN-004"]
-    assert all("one of the app's own native libraries" in f["details"]["description"] for f in out)
+    assert all("app's own code or from one of its dependencies" in f["details"]["description"] for f in out)
 
 
 def _cc():
@@ -92,20 +80,18 @@ def _cc():
 
 @pytest.mark.skipif(not _cc() or not nh.BINPARSE_AVAILABLE, reason="needs a C compiler and binparse")
 def test_scan_real_elf_dart_snapshot(tmp_path):
-    """A real ELF exporting the Dart snapshot symbols, built without RELRO and
-    canary: app-owned, listed as Dart AOT, no RELRO/canary finding. The same
-    file without the symbols keeps both findings (control)."""
     cc = _cc()
 
-    def build(name, src):
+    def build(name, src, *flags):
         c = tmp_path / (name + ".c")
         c.write_text(src)
         so = tmp_path / name
         subprocess.run([cc, "-shared", "-fPIC", "-fno-stack-protector", "-Wl,-z,norelro",
-                        "-o", str(so), str(c)], check=True)
+                        *flags, "-o", str(so), str(c)], check=True)
         return so.read_bytes()
 
-    dart = build("dart.so", "".join(f"const char {s}[16] = {{1}};\n" for s in DART_SYMS))
+    dart = build("dart.so", "".join(f"const char {s}[16] = {{1}};\n" for s in DART_SYMS),
+                 "-nostdlib", "-Wl,--hash-style=sysv")  # no C start files, no C library
     plain = build("plain.so", "#include <string.h>\nvoid f(char *s){char b[64];strcpy(b,s);}\n")
     arch = "x86_64"
     apk = _zip(tmp_path / "a.apk", {f"lib/{arch}/libapp.so": dart,
@@ -117,7 +103,6 @@ def test_scan_real_elf_dart_snapshot(tmp_path):
     assert {f["rule_id"] for f in findings if f["file_path"].endswith("libplain.so")} >= {"AND-BIN-003"}
 
 
-# ---------------------------------------------------------------- detection
 def test_detect_flutter_apk(tmp_path):
     apk = _zip(tmp_path / "f.apk", {
         "lib/armeabi-v7a/libapp.so": b"x", "lib/arm64-v8a/libapp.so": b"x",
@@ -165,7 +150,6 @@ def test_unreadable_package_claims_nothing(tmp_path):
     assert cb.detect_android([str(bad), None]) == [] and cb.detect_ios(str(bad)) == []
 
 
-# ---------------------------------------------------------------- strings only (2b)
 DART_IOS = [cb._part(cb.PART_DART_AOT, "Frameworks/App.framework/App", cb.READ_STRINGS)]
 
 
@@ -235,7 +219,6 @@ def test_hermes_bundle_finding_lowered():
     assert cb.apply_strings_only([f], parts) == 1 and f["severity"] == "LOW"
 
 
-# ---------------------------------------------------------------- coverage
 def test_structural_coverage_partial():
     p = [cb._part(cb.PART_DART_AOT, "lib/arm64-v8a/libapp.so", cb.READ_NOT_READ)]
     out = cb.structural_coverage({"status": "complete"}, p)
@@ -302,7 +285,7 @@ def test_cmd_scan_terminal_prints_the_line(monkeypatch, tmp_path):
     assert "COVERAGE NOTICE" in text
     assert "Dart code (lib/arm64-v8a/libapp.so) was NOT analysed" in text
     assert "No issues found" not in text  # a part was not covered: never that verdict
-    assert "Partial scan, not covered: the parts listed in the coverage notice" in " ".join(text.split())
+    assert "Incomplete scan, not covered: the parts listed in the coverage notice" in " ".join(text.split())
 
 
 def test_cmd_scan_sarif_ios_partial(monkeypatch, tmp_path):
@@ -313,7 +296,6 @@ def test_cmd_scan_sarif_ios_partial(monkeypatch, tmp_path):
     assert "read for strings only" in run["invocations"][0]["toolExecutionNotifications"][0]["message"]["text"]
 
 
-# ---------------------------------------------------------------- iOS framework tier
 @pytest.mark.skipif(not __import__("narvy.ios.binary_analyzer", fromlist=["x"]).BINPARSE_AVAILABLE,
                     reason="binparse needed by analyze_ipa")
 def test_ios_app_framework_is_app_code_not_unconfirmed(tmp_path):

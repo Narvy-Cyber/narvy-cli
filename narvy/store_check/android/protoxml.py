@@ -1,10 +1,4 @@
-"""Readers for the protobuf formats used inside Android App Bundles (AAB).
-
-Bundles store manifests and XML resources as aapt2 ``XmlNode`` messages and the
-resource table as ``ResourceTable`` (frameworks/base/tools/aapt2/Resources.proto).
-This is a schema-aware decoder for the few fields we need, built on a tiny
-generic protobuf wire-format reader (no dependency on the protobuf package).
-"""
+"""Reader for the protobuf XML and resources of App Bundles (aapt2 Resources.proto)."""
 from __future__ import annotations
 
 import struct
@@ -34,10 +28,7 @@ def _varint(buf: bytes, p: int) -> Tuple[int, int]:
 
 
 def fields(buf: bytes) -> Dict[int, list]:
-    """Decode one message level: field number -> list of raw values.
-
-    Varints are ints, length-delimited are bytes, fixed32/64 are ints.
-    """
+    """field number -> raw values, for one message level."""
     out: Dict[int, list] = {}
     p = 0
     n = len(buf)
@@ -81,7 +72,6 @@ def _int(f: Dict[int, list], no: int, default: Optional[int] = None) -> Optional
 
 
 def decode_item(item: bytes, raw: str = "") -> Value:
-    """Resources.proto Item -> Value."""
     f = fields(item)
     if 1 in f:  # Reference
         rf = fields(f[1][-1])
@@ -152,8 +142,6 @@ def parse_xmlnode(buf: bytes) -> Element:
 
 
 class ProtoResourceTable:
-    """resources.pb: resolve a resource id to its values in every configuration."""
-
     def __init__(self, buf: bytes) -> None:
         self._entries: Dict[int, List[Value]] = {}
         top = fields(buf)

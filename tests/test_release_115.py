@@ -1,7 +1,4 @@
-"""1.1.5: dependency check against the Narvy EU vulnerability database mirror, failure = incomplete, iOS without GitHub.
-
-No real network: every HTTP exchange goes to a local http.server thread or a stub.
-"""
+"""Dependency check against the vulnerability database mirror; a failure is incomplete."""
 import io
 import json
 import os
@@ -23,8 +20,6 @@ from narvy.sca.vulndb_client import VulnDBCache, VulnDBClient
 NARVY_LINE = ("Checking dependencies against Narvy's EU vulnerability database "
               "(sends package names and versions only, never code)...")
 
-
-# --- local compatible server -------------------------------------------
 
 class _Mirror:
     """Scripted compatible server; `behave(path, body)` -> (status, headers, payload)."""
@@ -115,8 +110,6 @@ def _npm_project(tmp_path, deps):
     return str(tmp_path)
 
 
-# --- endpoint resolution ------------------------------------------------------
-
 def test_default_endpoint_is_narvy_eu_mirror(cache):
     q, b = vulndb_client.resolve_vulndb_endpoints(None, None)
     assert q == "https://narvy.io/api/v1/vulndb" + "/query"
@@ -153,8 +146,6 @@ def test_user_agent_carries_no_internal_info(cache):
     assert re.fullmatch(r"narvy-cli/[0-9.]+ \(dependency check; \+https://narvy\.io\)", ua), ua
 
 
-# --- console line ---------------------------------------------------------------
-
 def test_egress_notice_default_is_exact_text():
     assert vulndb_client.egress_notice("https://narvy.io/api/v1/vulndb" + "/query") == NARVY_LINE
     assert vulndb_client.egress_notice() == NARVY_LINE
@@ -169,7 +160,6 @@ def test_egress_notice_names_other_host_and_does_not_claim_narvy():
 def test_egress_line_printed_on_stderr_console(monkeypatch):
     buf = io.StringIO()
     monkeypatch.setattr(narvy_main, "console", Console(file=buf, width=300, color_system=None))
-    # 1.3.0: the network lookup is opt-in (--vulndb-api); the default is the local database.
     vulndb_client.configure(api=True)
     try:
         narvy_main._print_sca_egress()
@@ -181,8 +171,6 @@ def test_egress_line_printed_on_stderr_console(monkeypatch):
     assert "local vulnerability database (nothing is sent)" in buf.getvalue()
 
 
-# --- healthy mirror ------------------------------------------------------------
-
 def test_healthy_mirror_finds_vuln_and_records_snapshot(tmp_path, cache):
     with _Mirror(_vulnerable({"lodash"})) as m:
         c = VulnDBClient(cache=cache, api_url=m.base)
@@ -192,13 +180,10 @@ def test_healthy_mirror_finds_vuln_and_records_snapshot(tmp_path, cache):
     assert stats["vulnerability_db"]["snapshot_utc"] == "2026-09-29T05:10:01Z"
     assert stats["vulnerability_db"]["snapshot_age_hours"] == 1.5
     assert narvy_main._sca_coverage(stats)["status"] == "complete"
-    # Only names/ecosystems/versions leave the machine.
     for path, body, _ in m.requests:
         for q in body.get("queries", [body]):
             assert set(q) == {"package", "version"} and set(q["package"]) == {"name", "ecosystem"}
 
-
-# --- failures are INCOMPLETE, never clean ---------------------------------------
 
 def test_503_stale_mirror_is_degraded_not_clean(tmp_path, cache):
     with _Mirror(_stale) as m:
@@ -211,7 +196,6 @@ def test_503_stale_mirror_is_degraded_not_clean(tmp_path, cache):
     assert cov["status"] == "degraded" and "vulndb_unreachable" in cov["degraded_reasons"]
     assert cov["vulnerability_db"]["last_error"] == "mirror_stale"
     assert cov["vulnerability_db"]["snapshot_utc"] == "2026-09-26T06:00:00Z"
-    # The batch failed; the circuit then stops further calls for this run.
     assert m.paths() == ["/api/v1/vulndb/querybatch"]
 
 
@@ -293,8 +277,6 @@ def test_stale_cache_fallback_is_flagged(tmp_path, cache):
     assert "vulndb_stale_cache" in cov["degraded_reasons"] and cov["dependencies_from_stale_cache"] == 1
 
 
-# --- batch size ------------------------------------------------------------------
-
 def test_batch_split_at_1000(cache):
     with _Mirror(_vulnerable(set())) as m:
         c = VulnDBClient(cache=cache, api_url=m.base)
@@ -332,10 +314,7 @@ def test_batch_413_splits_in_halves_down_to_one(cache):
         pkgs = [("a", "1"), ("b", "1"), ("bad", "1"), ("huge", "1"), ("c", "1")]
         res = c.has_any_vuln_batch(pkgs, ecosystem="npm")
         sizes = [len(b["queries"]) for p, b, _ in m.requests if p.endswith("/querybatch")]
-        # 5 -> 2 ok + 3 (413) -> 1 ok + 2 (413) -> 1 (413, alone) + 1 ok
         assert sizes == [5, 2, 3, 1, 2, 1, 1]
-        # Split answers are kept: clean deps clean, the vulnerable one flagged,
-        # the lone 413 one deferred (never clean).
         assert res == {("a", "1"): False, ("b", "1"): False, ("bad", "1"): True,
                        ("huge", "1"): True, ("c", "1"): False}
         before = c.counters()
@@ -344,7 +323,6 @@ def test_batch_413_splits_in_halves_down_to_one(cache):
     assert stats["vulndb_dependencies_unresolved"] == 1
     assert stats["vulnerability_db"]["last_error"] == "too_large"
     assert narvy_main._sca_coverage(dict(stats, unique_dependencies_checked=5))["status"] == "degraded"
-    # A 413 is not an outage: the client keeps working afterwards.
     assert c._circuit_open is False
 
 
@@ -365,11 +343,8 @@ def test_429_budget_is_bounded_across_many_batches(cache):
         c.has_any_vuln_batch([(f"p{i}", "1") for i in range(5000)], ecosystem="npm")
         for i in range(20):
             c.query(f"q{i}", "1", "npm")
-    # One retry, then the circuit opens: 2 requests total, one sleep capped at 10 s.
     assert len(m.requests) == 2 and slept == [10.0]
 
-
-# --- ecosystems the mirror does not carry -----------------------------------------
 
 def test_unsupported_ecosystem_not_sent_and_counted_unverified(cache):
     with _Mirror(_vulnerable(set())) as m:
@@ -386,9 +361,6 @@ def test_unsupported_ecosystem_not_sent_and_counted_unverified(cache):
     assert cov["dependencies_unverified"] == 2 and cov["status"] != "complete"
 
 
-# --- iOS: SwiftURL lookups go to the vulnerability database only ----------------------
-
-
 def test_ios_queries_only_the_vulnerability_database(monkeypatch, cache, tmp_path):
     with _Mirror(_vulnerable({"CocoaMQTT"})) as m:
         c = VulnDBClient(cache=cache, api_url=m.base)
@@ -399,12 +371,10 @@ def test_ios_queries_only_the_vulnerability_database(monkeypatch, cache, tmp_pat
         ]
         findings, _, stats = ios_deps._scan_deps(deps, c)
     assert not any(k.startswith("github") for k in stats)
-    # Bare-name SwiftURL lookup still finds advisories published under a bare name.
     assert [f["sca"]["package"] for f in findings] == ["CocoaMQTT"]
     sent = {q["package"]["name"] for p, b, _ in m.requests for q in b.get("queries", [b])}
     assert sent == {"github.com/Alamofire/Alamofire", "CocoaMQTT", "SomeInternalPod"}
     assert all(q["package"]["ecosystem"] == "SwiftURL" for p, b, _ in m.requests for q in b.get("queries", [b]))
-    # Deps without a repo URL are unverified, not clean.
     assert stats["dependencies_unmapped"] == 2
     cov = narvy_main._sca_coverage(stats)
     assert "no_swifturl_mapping" in cov["degraded_reasons"] and cov["dependencies_unverified"] == 2
@@ -418,8 +388,6 @@ def test_ios_mirror_down_is_degraded(monkeypatch, cache, tmp_path):
     assert stats["vulndb_unreachable"] is True
     assert narvy_main._sca_coverage(stats)["status"] == "degraded"
 
-
-# --- end to end through the CLI ---------------------------------------------------
 
 def _cli_env(tmp_path, base):
     env = dict(os.environ)
@@ -450,8 +418,6 @@ def test_cli_json_stdout_stays_clean_and_reports_stale_mirror(tmp_path):
     assert "SCA is INCOMPLETE" in err and "stale mirror" in err
 
 
-# --- log volume when the database fails (one line per dependency before) -------
-
 def _vulndb_warnings(caplog):
     return [r.getMessage() for r in caplog.records
             if r.name.startswith("narvy.sca") and r.levelno >= 30]
@@ -473,10 +439,8 @@ def test_outage_logs_one_line_and_stops_querying(tmp_path, cache, caplog, behave
     assert len([w for w in warnings if "unavailable" in w]) == 1, warnings
     assert not [w for w in warnings if "vulnerability database query failed" in w or "batch query failed" in w]
     assert len(warnings) == 1, warnings
-    # the circuit is open after the first failure: nothing else is sent
     assert len([p for p in m.paths() if not p.endswith("querybatch")]) == 0
     assert len(m.paths()) <= 2          # the batch (+ one 429 retry at most)
-    # and the result is still incomplete, never clean
     assert findings == []
     assert stats["vulndb_dependencies_unresolved"] == 40
     assert c.skipped_after_circuit == 40
@@ -516,16 +480,13 @@ def test_per_dependency_400_logged_once_but_each_counted(tmp_path, cache, caplog
     assert len([p for p in m.paths() if p.endswith("/query")]) == 12
 
 
-# --- per-scan dependency cap (20,000, same as the platform) + pacing ------------
-
-def test_dependency_cap_matches_the_platform():
+def test_dependency_cap():
     from narvy.sca import android_deps
     assert vulndb_client.MAX_DEPENDENCIES_PER_SCAN == 20_000
     assert web_deps._MAX_DETAIL_QUERIES == android_deps._MAX_DETAIL_QUERIES == 20_000
 
 
 def test_600_dependencies_are_all_checked_not_capped(tmp_path, cache):
-    """A netbox-sized project (554 unique deps) used to be capped at 400 (partial)."""
     deps = [(f"pkg{i}", "1.0.0") for i in range(600)]
     with _Mirror(_vulnerable({"pkg7"})) as m:
         c = VulnDBClient(cache=cache, api_url=m.base)
@@ -594,7 +555,6 @@ def test_narvy_endpoint_batches_are_paced_under_30_per_minute(cache):
                   sleep=clk.sleep, clock=clk)
     c.has_any_vuln_batch([(f"p{i}", "1") for i in range(30_000)], ecosystem="npm")
     assert len(s.posts) == 30
-    # 25 per rolling minute: the 26th waits for the window, never a burst of 30.
     assert clk.t - 1000.0 >= 60.0
     assert c.batch_failures == 0 and not c._circuit_open
 

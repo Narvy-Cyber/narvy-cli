@@ -1,4 +1,4 @@
-"""Run the host auditor on a remote host over SSH. Full coverage needs a root key or NOPASSWD sudo."""
+"""Audit a remote host over SSH. Full coverage needs root or passwordless sudo."""
 
 from __future__ import annotations
 
@@ -24,7 +24,6 @@ class AuditOutcome:
     hardening_index: Any
     meta: Dict[str, str]
     error: str = ""
-    # Raw auditor .dat report, captured for --verbose; never streamed on its own.
     raw: str = ""
 
 
@@ -37,7 +36,7 @@ def _auditor_prefix(privilege: str) -> str:
 
 
 def _absent_kernel_modules(conn, prefix: str) -> set:
-    """Return probed modules absent on this kernel; empty set on failure keeps every finding."""
+    """An empty set on failure keeps every finding."""
     probed = ("dccp", "sctp", "rds", "tipc", "usb-storage")
     checks = "; ".join(
         f'{prefix}modprobe -n -v {m} >/dev/null 2>&1 && echo "OK {m}" || echo "ABSENT {m}"'
@@ -57,7 +56,7 @@ def _absent_kernel_modules(conn, prefix: str) -> set:
 
 
 def detect_privilege(conn) -> str:
-    """Probe the privilege actually held on the target: root, nopasswd_sudo or none."""
+    """root, nopasswd_sudo or none."""
     try:
         r = ssh_exec(
             conn,
@@ -76,7 +75,7 @@ def detect_privilege(conn) -> str:
 
 
 def audit_host(conn: HostConn, privilege: str = "auto") -> AuditOutcome:
-    """Run the host audit on `conn`; `privilege` is downgraded to what the probe finds. Never raises: returns ok=False with a scrubbed error."""
+    """Never raises: returns ok=False with a cleaned error."""
     report_path = f"/tmp/narvy_host_audit_{uuid.uuid4().hex[:12]}.dat"
 
     detected = detect_privilege(conn)
@@ -95,7 +94,7 @@ def audit_host(conn: HostConn, privilege: str = "auto") -> AuditOutcome:
     except AuditorBootstrapError as exc:
         return AuditOutcome(False, [], None, {}, f"auditor_unavailable: {exc}")
 
-    # umask 077 keeps the report 0600 on the target.
+    # umask 077 keeps the report private on the target.
     run_cmd = (
         f"umask 077; {prefix}{auditor_cmd} audit system --quick --no-colors "
         f"--report-file {report_path} >/dev/null 2>&1; echo RC=$?"
@@ -131,7 +130,6 @@ def audit_host(conn: HostConn, privilege: str = "auto") -> AuditOutcome:
             f"empty_or_invalid_report (host auditor {run_tail}); "
             f"privilege={privilege} may be insufficient")
 
-    # The auditor reports modules the kernel lacks, so confirm existence first.
     absent_modules = _absent_kernel_modules(conn, prefix)
 
     parsed = parse_auditor_report(dat, absent_modules=absent_modules)

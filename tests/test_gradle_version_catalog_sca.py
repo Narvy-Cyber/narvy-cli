@@ -50,15 +50,12 @@ def test_parse_version_catalog_resolves_all_forms():
         assert got[("com.google.code.gson", "gson")] == "2.10.1"     # module + literal
         assert got[("com.squareup.retrofit2", "retrofit")] == "2.9.0"  # compact string form
 
-        # A library with no version (BOM-managed) is skipped, not guessed.
         assert ("androidx.compose", "material") not in got
-        # Plugins are not runtime dependencies.
         assert not any(a == "org.jetbrains.kotlin.android" for _, a in got)
 
 
 def test_collect_maven_deps_reads_catalog_when_no_pom_or_gradle():
     with tempfile.TemporaryDirectory() as root:
-        # A modern app whose deps live only in the version catalog.
         _write(os.path.join(root, "gradle", "libs.versions.toml"), _CATALOG)
         _write(os.path.join(root, "app", "build.gradle.kts"),
                "dependencies {\n    implementation(libs.androidx.core.ktx)\n}\n")

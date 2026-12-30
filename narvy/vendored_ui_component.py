@@ -1,22 +1,4 @@
-"""Vendored UI-kit component proofs.
-
-The shadcn/ui chart component (``components/ui/chart.tsx``) is copied verbatim
-into every project generated with it. Its ``ChartStyle`` renders a ``<style>``
-through ``dangerouslySetInnerHTML`` whose body is built only from the
-``THEMES`` constant and the developer's ``ChartConfig`` colours
-(``--color-<key>: <color>;``). It is library code, not code the builder wrote,
-and it is reported as Info.
-
-The proof is deliberately narrow and fail-closed:
-  * the path ends with ``components/ui/chart.tsx``;
-  * the file holds exactly ONE ``dangerouslySetInnerHTML``, a few lines below
-    the finding line, on a ``<style>`` element;
-  * the ``THEMES`` constant, the ``colorConfig`` filter and the whole
-    ``__html`` expression are the upstream code, compared after removing only
-    whitespace, semicolons, trailing commas and quote style.
-Any other edit (another value spliced in, a second sink, a comment inside the
-expression) leaves the finding at its rule severity.
-"""
+"""Recognise the unmodified shadcn/ui chart component."""
 from __future__ import annotations
 
 import re
@@ -25,7 +7,7 @@ from typing import List, Optional
 _CHART_PATH_RE = re.compile(r"(?:^|/)components/ui/chart\.tsx$", re.IGNORECASE)
 _SINK = "dangerouslySetInnerHTML"
 
-# Upstream shadcn/ui chart.tsx, normalised with _norm().
+# Upstream code, normalised with _norm().
 _THEMES_CANON = 'constTHEMES={light:"",dark:".dark"}asconst'
 _COLOR_CONFIG_CANON = (
     "constcolorConfig=Object.entries(config).filter(([,config])=>config.theme||config.color)"
@@ -47,7 +29,7 @@ def _norm(text: str) -> str:
 
 
 def _balanced(text: str, start: int) -> Optional[int]:
-    """Index just past the brace closing the one at ``text[start]``."""
+    """Index just past the closing brace."""
     depth = 0
     for i in range(start, len(text)):
         c = text[i]
@@ -61,7 +43,6 @@ def _balanced(text: str, start: int) -> Optional[int]:
 
 
 def _statement(text: str, head: str) -> Optional[str]:
-    """``const <name> = ...`` up to the end of its line group (balanced parens)."""
     m = re.search(r"\bconst\s+" + re.escape(head) + r"\s*=", text)
     if not m:
         return None
@@ -74,7 +55,6 @@ def _statement(text: str, head: str) -> Optional[str]:
         elif c in ")}]":
             depth -= 1
         elif c in ";\n" and depth == 0 and text[m.end():i].strip():
-            # a newline inside "as const" continuation never happens upstream
             break
         i += 1
     return text[m.start():i]
@@ -82,7 +62,7 @@ def _statement(text: str, head: str) -> Optional[str]:
 
 def prove_shadcn_chart_style(rel_path: str, lines: Optional[List[str]],
                              idx: Optional[int]) -> Optional[str]:
-    """Reason string when the finding is the upstream shadcn/ui ChartStyle sink."""
+    """Reason string, or None."""
     if not rel_path or lines is None or idx is None:
         return None
     if not _CHART_PATH_RE.search(rel_path.replace("\\", "/")):

@@ -1,4 +1,4 @@
-"""Grade `android-weak-prng` matches as security, non-security or unknown. Nothing is dropped."""
+"""Grade weak random number findings by context. Nothing is dropped."""
 
 from __future__ import annotations
 
@@ -16,7 +16,6 @@ _FALLBACK_BACK = 6
 _FALLBACK_FWD = 12
 _MAX_BLOCK_LINES = 120
 
-# Platform class names, so these survive minification.
 _SEC_API_RE = re.compile(
     r"\b(?:"
     r"SecretKeySpec|IvParameterSpec|PBEKeySpec|GCMParameterSpec|"
@@ -27,10 +26,9 @@ _SEC_API_RE = re.compile(
     r")\b"
 )
 
-# Raw byte output is almost always key/nonce/IV/salt material; survives obfuscation.
 _NEXT_BYTES_RE = re.compile(r"\.\s*nextBytes\s*\(")
 
-# Strong identifiers only; 'key'/'iv'/'mac'/'auth'/'crypto'/'uuid' are too ambiguous.
+# 'key', 'iv', 'mac', 'auth' and 'uuid' are too ambiguous.
 _SEC_TOKEN_RE = re.compile(
     r"(?<![a-z])(?:"
     r"token|nonce|salt|otp|passwd|password|passphrase|secret|"
@@ -41,7 +39,6 @@ _SEC_TOKEN_RE = re.compile(
     re.IGNORECASE,
 )
 
-# Package layout usually survives obfuscation, so this holds on minified code.
 _SEC_PATH_RE = re.compile(
     r"(?:^|/)(?:auth|authentication|authenticator|identity|crypto|"
     r"cryptography|security|keystore|keychain|credentials?|login|signin|"
@@ -49,7 +46,6 @@ _SEC_PATH_RE = re.compile(
     re.IGNORECASE,
 )
 
-# Language-level sink shapes, so these survive obfuscation too.
 _NONSEC_SINK_RE = re.compile(
     r"(?:"
     r"Thread\s*\.\s*sleep\s*\(|"
@@ -100,7 +96,6 @@ _FIELD_ASSIGN_RE = re.compile(r"this\s*\.\s*(\w+)\s*=\s*new\s+(?:java\.util\.)?R
 
 
 def _enclosing_block(lines: List[str], line_idx: int) -> Tuple[int, int]:
-    """Best-effort enclosing method body for a 0-based line index."""
     start = max(0, line_idx - _FALLBACK_BACK)
     cur_indent = len(lines[line_idx]) - len(lines[line_idx].lstrip())
     for i in range(line_idx, max(-1, line_idx - _MAX_BLOCK_LINES), -1):
@@ -136,7 +131,6 @@ def _assigned_name(line: str) -> Optional[str]:
 
 
 def _usage_lines(lines: List[str], name: str, decl_idx: int) -> List[str]:
-    """Every line in the file that calls a method on `name`."""
     use_re = re.compile(r"(?<![\w.])(?:this\s*\.\s*)?" + re.escape(name) + r"\s*\.\s*\w+\s*\(")
     out = []
     for i, ln in enumerate(lines):
@@ -150,7 +144,7 @@ def _usage_lines(lines: List[str], name: str, decl_idx: int) -> List[str]:
 
 
 def classify(content: str, line: int, file_path: str = "") -> Dict[str, Any]:
-    """Grade one weak-PRNG hit. `line` is 1-based, per engine."""
+    """`line` is 1-based."""
     lines = content.split("\n")
     idx = max(0, min(len(lines) - 1, line - 1))
 
@@ -163,10 +157,10 @@ def classify(content: str, line: int, file_path: str = "") -> Dict[str, Any]:
 
     path_norm = (file_path or "").replace("\\", "/")
 
-    # Evidence precedence: what the value flows to outranks where the file lives.
+    # Where the value goes outranks where the file is.
     if _NEXT_BYTES_RE.search(scan):
-        return _res("security", "random value read as raw bytes (nextBytes) - "
-                                "key/nonce/credential material shape")
+        return _res("security", "the random value is read as raw bytes (nextBytes), "
+                                "as keys and nonces are")
     m = _SEC_API_RE.search(scan)
     if m:
         return _res("security", f"used in the same block as a crypto/security API ({m.group(0)})")
@@ -204,16 +198,19 @@ def _res(context: str, evidence: str) -> Dict[str, Any]:
 
 
 _TITLES = {
-    "security": "Predictable random number used for security material",
+    "security": "Predictable random number next to security code",
     "non_security": "Predictable random number (non-security use)",
     "unknown": "Predictable random number generator (java.util.Random)",
 }
 
+_EARLIER_TITLES = {"security": "Predictable random number used for security material"}
+
 _MESSAGES = {
     "security": (
-        "java.util.Random / Math.random() is not cryptographically secure, and "
-        "the value produced here reaches security-sensitive material. Use "
-        "java.security.SecureRandom."
+        "java.util.Random / Math.random() is not cryptographically secure. This call is rated as "
+        "a security use because of what stands near it: {evidence}. Narvy did not follow the value: "
+        "whether it ends in a key, a token or another secret is not proven. "
+        "Use java.security.SecureRandom if it does."
     ),
     "non_security": (
         "java.util.Random / Math.random() used in what looks like a "
@@ -231,7 +228,6 @@ _MESSAGES = {
 
 
 def apply(findings: List[Dict[str, Any]], source_dir: str) -> List[Dict[str, Any]]:
-    """Re-grade every android-weak-prng finding in place (unreadable file keeps original severity)."""
     import os
 
     cache: Dict[str, Optional[str]] = {}
@@ -258,20 +254,27 @@ def apply(findings: List[Dict[str, Any]], source_dir: str) -> List[Dict[str, Any
         details["prng_context"] = verdict["context"]
         details["prng_context_evidence"] = verdict["evidence"]
         desc, rec = split_message(_MESSAGES[verdict["context"]])
+        desc = desc.replace("{evidence}", verdict["evidence"])
         details["description"] = desc
         details["recommendation"] = rec
         f["name"] = _TITLES[verdict["context"]]
+        if verdict["context"] in _EARLIER_TITLES:
+            f["_identity_title"] = _EARLIER_TITLES[verdict["context"]]
     return findings
 
 
 def dedupe_by_location(findings: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """Collapse identical (rule_id, file_path, line) findings."""
-    seen = set()
-    out = []
+    """One finding per rule, line and title, the most severe."""
+    kept: Dict[tuple, int] = {}
+    out: List[Dict[str, Any]] = []
     for f in findings:
-        key = (f.get("rule_id"), f.get("file_path"), f.get("line"))
-        if key in seen:
-            continue
-        seen.add(key)
-        out.append(f)
+        key = (f.get("rule_id"), f.get("file_path"), f.get("line"), f.get("name"))
+        if key not in kept:
+            kept[key] = len(out)
+            out.append(f)
+        elif _RANK.get(f.get("severity"), 0) > _RANK.get(out[kept[key]].get("severity"), 0):
+            out[kept[key]] = f
     return out
+
+
+_RANK = {"CRITICAL": 5, "HIGH": 4, "MEDIUM": 3, "LOW": 2, "INFO": 1}

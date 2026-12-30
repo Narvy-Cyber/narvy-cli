@@ -1,4 +1,4 @@
-"""`narvy doctor`: check the local environment and print a fix for each failure."""
+"""`narvy doctor`: check the local setup and print a fix for each failure."""
 import os
 import platform
 import re
@@ -17,11 +17,10 @@ console = Console()
 
 
 def _java_version(java_bin):
-    """Run `java -version` and return (version_line, major_version_int_or_None)."""
+    """(version_line, major)."""
     result = subprocess.run([java_bin, "-version"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10)
     out = result.stderr or result.stdout or ""
     version_line = out.splitlines()[0] if out else "unknown version"
-    # Handles both the old "1.8.0_501" scheme and the modern "17.0.2" one.
     m = re.search(r'version "(\d+)(?:\.(\d+))?', out)
     if not m:
         return version_line, None
@@ -47,7 +46,6 @@ def _check_java():
 
 
 def _installed_detail(managed: bool) -> str:
-    """A copy found on PATH was not downloaded by Narvy, so its checksum was not checked."""
     return "Installed, checksum-verified" if managed else "Installed (copy found on PATH)"
 
 
@@ -79,7 +77,6 @@ def _check_write_access():
 
 
 def _check_objc_reader():
-    """Informational: without it, iOS binary scans read Obj-C class names from the symbol table only."""
     if ios_binary_analyzer.objc_reader_available():
         return True, "Installed", None
     import platform as _platform
@@ -94,7 +91,6 @@ def _check_objc_reader():
 
 
 def _check_memory():
-    """Report how much RAM is free and what size of app that buys."""
     from .apk_memory_preflight import (
         HEAP_MB_PER_CLASS, available_ram_mb, heap_that_fits_mb,
     )
@@ -130,7 +126,6 @@ def _check_network():
 
 
 def _check_engine():
-    """Without the code engine, `scan` runs regex rules only."""
     from . import code_engine
     if code_engine.is_available():
         return True, "Installed", None
@@ -145,7 +140,6 @@ def _check_engine():
 
 
 def _check_web_engine():
-    """Informational: needed by `narvy web-scan` only."""
     from .web import web_engine_binary
     try:
         web_engine_bin = web_engine_binary.resolve_web_engine_binary()
@@ -158,7 +152,6 @@ def _check_web_engine():
 
 
 def _check_ssh_client():
-    """Informational: `narvy host-audit` uses the system ssh/scp binaries."""
     ssh_bin = shutil.which("ssh")
     scp_bin = shutil.which("scp")
     if not ssh_bin or not scp_bin:
@@ -172,7 +165,6 @@ def _check_ssh_client():
 
 
 def _check_cloud():
-    """Informational: the `cloud` extra is needed by `narvy cloud-scan`."""
     try:
         import boto3  # noqa: F401
         return True, "Installed", None
@@ -215,7 +207,7 @@ def run_doctor():
             status = "[bold cyan]INFO[/bold cyan]"
         else:
             status = "[bold green]PASS[/bold green]"
-        # Rich would drop '[...]' (an extras spec) as markup.
+        # Rich would drop '[...]' as markup.
         table.add_row(name, status, _rich_escape(detail))
         if not ok:
             all_ok = False

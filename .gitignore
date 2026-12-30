@@ -26,6 +26,5 @@ narvy-results.sarif
 *.sarif
 
 # Never part of this repository or its packages
-narvy/_pro_rules/
-_pro_rules/
+_[!_]*/
 private/

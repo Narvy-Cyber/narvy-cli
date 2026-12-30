@@ -57,18 +57,14 @@ version = { attr = "narvy.__version__" }
 
 [tool.setuptools.packages.find]
 include = ["narvy*"]
-# _pro_rules is never distributed. It carries no __init__.py, so it is not a
-# package; the exclusion keeps that true if one is ever added by accident.
-exclude = ["tests*", "tools*", "narvy._pro_rules*"]
+exclude = ["tests*", "tools*", "*._*"]
 
 [tool.setuptools.package-data]
-# Data dirs without __init__.py. Never widen a glob to reach _pro_rules
-# (tests/test_no_pro_rules_in_package.py checks this).
+# Data folders without __init__.py; tests/test_package_content.py checks the wheel.
 narvy = [
     "rules/android/*.yml",
     "rules/ios/objc/*.yml",
     "rules/*.yml",
     "rules/web/*.yml",
-    "rules/web/local/*/*.yml",
     "ci_templates/*.yml",
 ]

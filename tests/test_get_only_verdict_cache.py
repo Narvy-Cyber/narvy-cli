@@ -1,5 +1,4 @@
-"""GET-only template verdict cache: keyed by content + filter code, never by
-path/mtime/size, and a corrupted entry is never read as GET-only."""
+"""The cache of GET-only templates is keyed by content."""
 import hashlib
 import json
 import os

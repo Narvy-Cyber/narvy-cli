@@ -1,5 +1,4 @@
 # Go security rules, authored by Narvy.
-# Injection, path traversal, SSRF, CORS, cookies, weak crypto, secrets.
 
 rules:
 - id: narvy.go.auth.insecure-string-compare-secret.insecure-string-compare-secret
@@ -1681,7 +1680,6 @@ rules:
     - metavariable-regex:
         metavariable: $FMT
         regex: (?is)^(?=.*%[sv])(?=.*\b(select|insert|update|delete|replace|where|from|into|values|set)\b)
-# Taint-proven CRITICAL tier: the two rules below use mode:taint to fire only when a request-derived value reaches the sink.
 - id: narvy-go-sqli-request-taint
   mode: taint
   message: 'SQL injection (taint-proven): a value read from the HTTP request reaches a `db.Query`/`Exec`/`QueryRow`
@@ -2524,7 +2522,6 @@ rules:
   - pattern-not: template.URL("...")
   - pattern-not: template.HTMLAttr("...")
   - pattern-not: template.CSS("...")
-  # Excludes provably-safe sources: just-built strings.Builder/bytes.Buffer `.String()` and escaper output (html.EscapeString / template.HTMLEscapeString / url.QueryEscape).
   - pattern-not: template.HTML($SB.String())
   - pattern-not: template.JS($SB.String())
   - pattern-not: template.URL($SB.String())

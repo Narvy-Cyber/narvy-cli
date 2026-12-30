@@ -10,10 +10,6 @@ from narvy import code_engine, weak_prng_context
 RULE_ID = "android-weak-prng"
 
 
-# Security fixtures: must grade `security` / HIGH.
-
-# Fully obfuscated class and field names, so the only evidence left is the
-# `nextBytes` sink and the package path.
 FIXTURE_FIDO2 = """package com.example.identity.auth.device;
 
 import java.util.Random;
@@ -32,7 +28,6 @@ public final class l6 extends xc {
 }
 """
 
-# Canonical shapes MASVS MSTG-CRYPTO-6 / CWE-338 describe.
 FIXTURE_TOKEN = """package com.example.app;
 
 import java.util.Random;
@@ -81,9 +76,7 @@ public class PasswordReset {
 }
 """
 
-# Non-security fixtures: must grade `non_security` / INFO.
 
-# Jitter on a metrics upload alarm.
 FIXTURE_JITTER = """package com.example.client.metrics;
 
 public class AlarmUploadScheduler {
@@ -93,7 +86,6 @@ public class AlarmUploadScheduler {
 }
 """
 
-# Analytics sampling coin flip.
 FIXTURE_SAMPLING = """package com.example.reporting;
 
 public class Reporter {
@@ -103,7 +95,6 @@ public class Reporter {
 }
 """
 
-# Retry backoff sleep.
 FIXTURE_BACKOFF = """package com.example.net;
 
 public class ImageFetcher {
@@ -118,8 +109,6 @@ public class ImageFetcher {
 }
 """
 
-# A retry sleep inside a package path containing 'crypto'/'keystore': strong
-# sink evidence must beat the weaker security-path hint.
 FIXTURE_SLEEP_IN_CRYPTO_PACKAGE = """package com.example.core.crypto.android.keystore;
 
 public final class b {
@@ -134,7 +123,6 @@ public final class b {
 }
 """
 
-# Per-category background colour.
 FIXTURE_COLOR = """package com.example.views.categories;
 
 import java.util.Random;
@@ -146,8 +134,6 @@ public class CategoryController {
 }
 """
 
-# Unknown fixture: no evidence either way. Must stay visible at LOW, neither
-# promoted to HIGH nor buried at INFO.
 FIXTURE_UNKNOWN = """package com.example.model;
 
 import java.util.Random;
@@ -307,6 +293,45 @@ def test_end_to_end_grading_through_engine():
         f"retry-sleep case not downgraded through the engine path: {prng}")
     for r in prng:
         assert r["details"]["prng_context_evidence"], r
+
+
+FIXTURE_CACHE_BUSTER = """package com.example.app;
+
+public class Player {
+    public String url(String channel, String token) {
+        return "https://video.example.org/" + channel + "?token=" + token
+            + "&p=" + ((int) (Math.random() * 9999999.0d));
+    }
+}
+"""
+
+
+def _apply(tmp_path, content, line):
+    (tmp_path / "A.java").write_text(content)
+    return weak_prng_context.apply(
+        [{"rule_id": RULE_ID, "file_path": "A.java", "line": line, "severity": "MEDIUM"}], str(tmp_path))[0]
+
+
+def test_the_text_says_what_is_known_and_the_severity_stays(tmp_path):
+    f = _apply(tmp_path, FIXTURE_CACHE_BUSTER, 6)
+    assert f["severity"] == "HIGH"
+    text = f["details"]["description"]
+    assert "security-material identifier near the call site ('token')" in text
+    assert "is not proven" in text and "reaches" not in text and "{" not in text
+    assert f["details"]["recommendation"] == "Use java.security.SecureRandom if it does."
+    assert "used for" not in f["name"]
+
+
+def test_every_security_reason_is_written_out(tmp_path):
+    for content, line, word in ((FIXTURE_FIDO2, 6, "nextBytes"), (FIXTURE_CRYPTO_IV, 10, "Cipher.getInstance"),
+                                (FIXTURE_OTP, 7, "otp")):
+        f = _apply(tmp_path, content, line)
+        assert (f["severity"], word in f["details"]["description"]) == ("HIGH", True)
+
+
+def test_the_earlier_title_is_kept_for_baselines(tmp_path):
+    assert _apply(tmp_path, FIXTURE_TOKEN, 7)["_identity_title"] == "Predictable random number used for security material"
+    assert "_identity_title" not in _apply(tmp_path, FIXTURE_UNKNOWN, 9)
 
 
 if __name__ == "__main__":

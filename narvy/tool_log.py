@@ -1,4 +1,4 @@
-"""Raw output of the tools a scan runs, written to ~/.narvy/logs/ instead of the terminal."""
+"""Raw tool output, written to ~/.narvy/logs/."""
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ def log_dir() -> Path:
 
 
 def write(component: str, *parts: Optional[str]) -> Optional[str]:
-    """Write `parts` (secrets masked) to a new log file; return its path, or None if it cannot be written."""
+    """Path of the new log, secrets masked, or None."""
     text = "\n\n".join(p.strip() for p in parts if p and p.strip())
     if not text:
         return None
@@ -33,5 +33,4 @@ def write(component: str, *parts: Optional[str]) -> Optional[str]:
 
 
 def details(path: Optional[str]) -> str:
-    """Line pointing at a log file, or an empty string when none was written."""
     return "Details: %s" % path if path else ""

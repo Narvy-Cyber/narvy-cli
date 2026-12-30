@@ -1,13 +1,4 @@
-"""One canonical spelling for a scan root, so path filters and reported paths agree.
-
-The same directory can have several spellings: a Windows 8.3 short name
-(C:\\Users\\RUNNER~1\\...), a symlink or junction, a relative path. engine
-resolves the scan root to its physical path to find the project root and
-evaluates --include/--exclude globs against paths relative to that root; a
-symlinked scan root is not followed at all (0 files scanned). Handing every
-tool the same canonical path, and computing our own relative paths against
-it, removes that whole class of mismatch.
-"""
+"""One spelling for the scan root (8.3 names, symlinks), so path filters match."""
 from __future__ import annotations
 
 import os
@@ -16,7 +7,7 @@ _IS_WINDOWS = os.name == "nt"
 
 
 def _long_path_name(path: str) -> str:
-    """Expand 8.3 short components (RUNNER~1 -> runneradmin). Windows only; else unchanged."""
+    """Windows 8.3 names only."""
     if not _IS_WINDOWS or "~" not in path:
         return path
     try:
@@ -42,11 +33,7 @@ def _is_unc(path: str) -> bool:
 
 
 def canonical_path(path: str) -> str:
-    """Absolute, long-name, symlink-resolved spelling of an existing path.
-
-    Falls back to the absolute long-name form when resolving fails, and on
-    Windows never swaps a drive-letter path for a UNC one (mapped drives).
-    """
+    """On Windows, never swaps a drive letter for a UNC path."""
     if not path:
         return path
     absolute = _long_path_name(os.path.abspath(path))

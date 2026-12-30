@@ -1,7 +1,4 @@
-"""Google Play policy changes effective 2027-01-27 (contacts, precise location,
-geofencing in foreground services, READ_CALL_LOG for phone-call verification)
-and the VpnService declaration. Positive and negative synthetic cases, before
-and after the date, on APK and AAB."""
+"""Google Play policy changes effective 2027-01-27, and the VpnService declaration."""
 import datetime as dt
 
 import pytest
@@ -38,7 +35,6 @@ def _no_dash(r):
             assert "—" not in d[lang] and "–" not in d[lang]
 
 
-# --------------------------------------------------------------- contacts
 @pytest.mark.parametrize("as_of,prefix_en,prefix_fr", [
     (BEFORE, "Required from 2027-01-27: ", "Exigé à partir du 2027-01-27 : "),
     (AFTER, "Play Console declaration needed", "Déclaration Play Console exigée"),
@@ -78,7 +74,6 @@ def test_contacts_target_unresolved_not_determined(run):
     assert res["PLAY-CONTACTS-PERMISSION"].status == ND
 
 
-# --------------------------------------------------------------- precise location
 @pytest.mark.parametrize("as_of,prefix", [(BEFORE, "Required from 2027-01-27: "), (AFTER, "Play Console declaration needed")])
 def test_fine_location_without_flag_needs_declaration(run, as_of, prefix):
     res, _ = run(B.apk(B.manifest(target=37, extra=[fine()])), as_of=as_of)
@@ -115,7 +110,6 @@ def test_coarse_only_not_applicable(run):
     assert res["PLAY-PRECISE-LOCATION"].status == NA
 
 
-# --------------------------------------------------------------- geofencing in FGS
 @pytest.mark.parametrize("as_of,prefix", [(BEFORE, "Required from 2027-01-27: "), (AFTER, "Geofencing in a foreground service not allowed")])
 def test_location_fgs_not_determined(run, as_of, prefix):
     m = B.manifest(target=35, perms=[FGS, "android.permission.FOREGROUND_SERVICE_LOCATION", FINE],
@@ -150,7 +144,6 @@ def test_target_29_without_location_type_not_applicable(run):
     assert res["PLAY-FGS-GEOFENCING"].status == NA
 
 
-# --------------------------------------------------------------- READ_CALL_LOG verification
 @pytest.mark.parametrize("as_of,prefix", [(BEFORE, "Required from 2027-01-27: "), (AFTER, "READ_CALL_LOG not allowed")])
 def test_read_call_log_not_determined(run, as_of, prefix):
     res, _ = run(B.apk(B.manifest(target=36, perms=[CALL_LOG])), as_of=as_of)
@@ -165,7 +158,6 @@ def test_write_call_log_only_not_applicable(run):
     assert res["PLAY-CALL-LOG-VERIFICATION"].status == NA
 
 
-# --------------------------------------------------------------- no permission at all
 def test_plain_app_has_no_new_finding(run):
     res, rep = run(B.apk(B.manifest(target=36)), as_of=AFTER)
     assert all(res[c].status == NA for c in NEW_IDS)
@@ -178,7 +170,6 @@ def test_ios_has_no_new_rule(run):
     assert not set(res) & set(NEW_IDS)
 
 
-# --------------------------------------------------------------- VpnService declaration
 def vpn_service(perm=True, action=True):
     attrs = {"android:name": ".TunnelService", "android:exported": False}
     if perm:

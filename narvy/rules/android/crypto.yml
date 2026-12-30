@@ -13,7 +13,8 @@
 
 - id: AND-CRYPTO-009
   name: "Hardcoded Cryptographic IV"
-  pattern: 'new\s+IvParameterSpec\s*\(\s*"[^"]+"\.getBytes'
+  # In Kotlin, a "$name" in the string is not a constant.
+  pattern: 'new\s+IvParameterSpec\s*\(\s*"[^"]+"\.getBytes|\bIvParameterSpec\s*\(\s*"(?:\\.|\$(?![A-Za-z_{])|[^"\\$])+"\.(?:getBytes|toByteArray)'
   severity: "HIGH"
   confidence: "HIGH"
   details:
@@ -24,7 +25,7 @@
 
 - id: AND-CRYPTO-010
   name: "Hardcoded Symmetric Encryption Key"
-  pattern: 'new\s+SecretKeySpec\s*\(\s*"[^"]+"\.getBytes'
+  pattern: 'new\s+SecretKeySpec\s*\(\s*"[^"]+"\.getBytes|\bSecretKeySpec\s*\(\s*"(?:\\.|\$(?![A-Za-z_{])|[^"\\$])+"\.(?:getBytes|toByteArray)'
   severity: "CRITICAL"
   confidence: "HIGH"
   details:

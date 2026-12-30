@@ -1,4 +1,4 @@
-"""1.3.18: version, changelog and default web-scan rate."""
+"""Version, changelog and default web-scan rate."""
 import os
 import re
 

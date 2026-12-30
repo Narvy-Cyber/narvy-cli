@@ -1,14 +1,9 @@
-"""`python -m narvy` (or `py -m narvy` on Windows) runs the CLI.
-
-Works even when pip put the `narvy` command in a Scripts/bin directory that is
-not on PATH, which is the default for a user install on Windows and macOS.
-"""
+"""Run the CLI with `python -m narvy`."""
 import os
 import sys
 
 
 def _prog() -> str:
-    """Name shown in usage lines: the interpreter the user actually typed, plus -m narvy."""
     argv0 = (getattr(sys, "orig_argv", None) or [""])[0]
     name = os.path.basename(argv0)
     if name.lower().endswith(".exe"):

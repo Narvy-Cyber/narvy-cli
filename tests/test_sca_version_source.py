@@ -1,11 +1,4 @@
-"""Every dependency finding says where its version came from (1.3.1).
-
-`version_source` takes the classes of the Narvy platform's lockfile parser:
-lockfile (resolved), declared_exact (exact pin in a manifest), declared_range
-(lower bound of a range: the installed version may be newer). The platform
-reads it to apply its default-view policy. 1.3.0 sent `^0.4.0` as 0.4.0 and
-said nothing.
-"""
+"""Every dependency finding says where its version came from: a lockfile, an exact pin or a range."""
 
 import json
 
@@ -31,7 +24,7 @@ _VulnDB = {"cve": "CVE-2099-0001", "severity": "LOW", "fixed_version": "9.9.9", 
     (">=1 <2", None),
     ("git+https://x/y.git", None),
 ])
-def test_npm_spec_classes_match_the_platform(spec, expected):
+def test_npm_spec_classes(spec, expected):
     assert web_deps._npm_declared(spec) == expected
     assert web_deps._strip_npm_range(spec) == (expected[0] if expected else None)
 
@@ -43,7 +36,7 @@ def test_npm_spec_classes_match_the_platform(spec, expected):
     ("2.1", ("2.1", "declared_range")),
     ("dev-main", None),
 ])
-def test_composer_spec_classes_match_the_platform(spec, expected):
+def test_composer_spec_classes(spec, expected):
     assert web_deps._php_declared(spec) == expected
 
 
@@ -76,7 +69,6 @@ def test_source_file_classes(source, expected):
 
 
 def test_finding_carries_version_source_top_level_and_in_sca():
-    """Top level too: the platform keeps a large finding's short scalars only."""
     f = _finding_from_vulndb(_WebDep("qs", "0.4.0", "npm", "package.json", "declared_range"), _VulnDB)
     assert f["version_source"] == "declared_range"
     assert f["sca"]["version_source"] == "declared_range"
@@ -100,30 +92,6 @@ def test_dedupe_keeps_the_exact_pin_over_a_range_floor():
     b = _WebDep("x", "1.2.3", "npm", "b/package.json", "declared_exact")
     (kept,) = web_deps._dedupe([a, b])
     assert kept.version_source == "declared_exact"
-
-
-def test_matches_the_hosted_engine_fallback_classes():
-    """Same classes as the hosted service infers from the file
-    name when a payload carries none (the CLI now sends a more precise one for
-    package.json / composer.json exact pins)."""
-    import os
-    saas = os.environ.get("NARVY_HOSTED_ENGINE_DIR")
-    if not saas:
-        pytest.skip("NARVY_HOSTED_ENGINE_DIR not set")
-    path = os.path.join(saas, "src", "sast_shared", "cli_sca_fields.py")
-    if not os.path.isfile(path):
-        pytest.skip("hosted engine checkout not available")
-    text = open(path, encoding="utf-8").read()
-    ns = {}
-    start = text.index("_SCA_LOCKFILES")
-    end = text.index("def is_cli_sca_type")
-    exec(text[start:end], ns)  # the three frozensets only
-    for base in ns["_SCA_LOCKFILES"]:
-        assert version_source_for(base) == "lockfile", base
-    for base in ns["_SCA_EXACT_MANIFESTS"]:
-        assert version_source_for(base) == "declared_exact", base
-    for base in ns["_SCA_RANGE_MANIFESTS"]:
-        assert version_source_for(base) == "declared_range", base
 
 
 @pytest.mark.parametrize("summary", ["Prototype Pollution in minimist", "Prototype Pollution in minimist.",

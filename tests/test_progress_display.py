@@ -25,8 +25,6 @@ def test_plain_progress_emits_each_distinct_description_once():
 
 
 def test_scan_progress_is_plain_when_not_a_tty(monkeypatch):
-    # FORCE_COLOR makes rich's console.is_terminal True even when piped; the real
-    # fd check must still route to the plain, non-animated presenter.
     monkeypatch.setattr(m, "_STDERR_IS_TTY", False)
     assert isinstance(m.scan_progress(), m._PlainProgress)
 

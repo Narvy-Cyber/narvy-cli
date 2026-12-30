@@ -32,7 +32,6 @@ class _StubSession:
                 self.batched.append(key)
                 results.append({"vulns": [{"id": "STUB-1"}]} if key in self.vulnerable else {})
             return _StubResponse({"results": results})
-        # /v1/query (single package, full details)
         key = (body["package"]["name"], body["version"])
         self.queried.append(key)
         if key not in self.vulnerable:

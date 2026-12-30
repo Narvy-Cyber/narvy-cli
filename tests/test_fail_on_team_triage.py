@@ -1,12 +1,4 @@
-"""--fail-on leaves out what the team dismissed in Narvy (1.3.2).
-
-Case: a package.json with only sequelize + mysql2, both marked false
-positive on the platform; the ingest answered "0 actionable" and the CLI
-still exited 1. With --upload, the gate now reads the ingest response's
-``dismissed`` list (index in the submitted findings + status) and leaves
-those findings out. Without upload, or when the server does not send the
-field (older server), the gate stays local. A failed upload still exits 4.
-"""
+"""--fail-on leaves out what the team dismissed in Narvy."""
 import argparse
 import io
 
@@ -125,13 +117,10 @@ def test_unusable_entries_are_ignored(env, entry):
 
 
 def test_index_maps_to_the_finding_that_was_sent(env):
-    # A low finding first: index 1 is the high one, dismissed -> passes.
     env["findings"] = [_f("R-LOW", sev="LOW"), _f("R-HIGH")]
     env["responses"] = [(201, {"scan_id": "s", "dismissed": [{"index": 1, "status": "false_positive"}]})]
     assert env["run"]() == 0
 
-
-# ------------------------------------------------------- nested iOS surface
 
 def test_nested_surface_indices_map_to_their_own_upload(monkeypatch):
     monkeypatch.setattr(cli_main, "console", Console(file=io.StringIO()))

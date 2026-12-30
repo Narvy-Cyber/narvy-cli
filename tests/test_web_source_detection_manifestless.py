@@ -36,7 +36,6 @@ def test_lone_source_file_no_manifest_is_detected():
 
 
 def test_manifest_is_enrichment_not_required():
-    # Same lone file, with and without a manifest, both detect the stack.
     with tempfile.TemporaryDirectory() as root:
         _write(root, "app.js", "const x = 1;\n")
         assert "javascript" in w.detect_web_stacks(root)[0]

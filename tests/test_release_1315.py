@@ -1,12 +1,4 @@
-"""1.3.15: code a source scan leaves unanalysed is named, whatever its depth,
-and the structural coverage says partial; init-ci and the pre-commit hook
-follow the CLI version; the README sends Windows users to WSL.
-
-A Flutter monorepo scanned from its root (the app in app/, as in most
-monorepos) printed no line about its Dart code and reported
-`structural_coverage: complete`, while no Dart line was read. Scanned from
-app/, the notice named the Dart code, but the JSON still said complete.
-"""
+"""Code a source scan leaves unanalysed is named; init-ci follows the CLI version."""
 from __future__ import annotations
 
 import argparse
@@ -51,8 +43,6 @@ def _flutter_app(root, rel):
 
 
 def _monorepo(root):
-    """LocalSend's shape: a workspace pubspec at the root (no lib/), the app in
-    app/, a Rust crate in packages/core, a Dart-only package in packages/util."""
     _write(root, "pubspec.yaml", "name: _workspace\nworkspace:\n  - app\n")
     _flutter_app(root, "app")
     _write(root, "Cargo.toml", "[workspace]\nmembers = [\"packages/core\"]\n")
@@ -67,8 +57,6 @@ def _notes(root):
     plan = app_inventory.one_app_plan(root, mode)
     return mode, cli_main._uncovered_surface_notes(root, mode, app_plan=plan)
 
-
-# ---------------------------------------------------------------- notice
 
 def test_flutter_app_in_a_subfolder_names_its_dart_code(tmp_path):
     root = str(tmp_path)
@@ -94,7 +82,6 @@ def test_a_dart_workspace_root_without_code_is_not_named(tmp_path):
     root = str(tmp_path)
     _monorepo(root)
     _, notes = _notes(root)
-    # The workspace pubspec at the root holds no lib/: not a Dart package of its own.
     assert not any("Dart" in n and "repository root" in n for n in notes), notes
 
 
@@ -146,12 +133,10 @@ def test_dart_of_another_app_is_left_to_that_apps_note(tmp_path):
     mode, notes = _notes(root)
     assert mode == "android-source"
     plan = app_inventory.one_app_plan(root, mode)
-    other = cli_main._other_app_notes(root, plan["others"])
+    other = cli_main._other_app_notes(root, plan)[0]
     assert any("flutter_app/" in n for n in other)
     assert not any("Dart" in n for n in notes), notes
 
-
-# ---------------------------------------------------------------- JSON / SARIF / GitLab
 
 def _console(monkeypatch):
     buf = io.StringIO()
@@ -169,8 +154,6 @@ def _args(target, output="console", file=None, fail_on=None):
 
 @pytest.fixture
 def stub_engines(monkeypatch):
-    """Engines stubbed: the scan's own findings are given, the structural
-    pass is complete, so only the coverage logic decides the status."""
     found = {"findings": []}
     monkeypatch.setattr(cli_main, "_structural_coverage", lambda mode: {"status": "complete"})
     monkeypatch.setattr(cli_main, "_configure_vulndb", lambda args: None)
@@ -248,11 +231,6 @@ def test_a_fully_analysed_source_scan_stays_complete(monkeypatch, tmp_path, stub
     assert summary["structural_coverage"] == {"status": "complete"}
 
 
-# --fail-on: the same rule as a Flutter APK, whose Dart code is not analysed
-# either: the gate is decided by the findings (exit 0 without a breaching
-# finding, 1 with one); the partial coverage is reported, it does not turn
-# the gate into exit 2.
-
 def _apk_rc(monkeypatch, tmp_path, findings):
     import zipfile
     from narvy import compiled_bundle as cb
@@ -291,8 +269,6 @@ def test_fail_on_matches_the_flutter_apk(monkeypatch, tmp_path, stub_engines, fi
     apk = _apk_rc(monkeypatch, tmp_path, findings)
     assert src == apk == (1 if findings else 0)
 
-
-# ---------------------------------------------------------------- init-ci, pre-commit, README
 
 @pytest.mark.parametrize("platform,rel", [("github", ".github/workflows/narvy.yml"),
                                           ("gitlab", ".gitlab-ci.yml"),

@@ -1,9 +1,4 @@
-"""AWS posture checks (security groups, IAM, storage, logging) across enabled regions.
-
-Same checks as the hosted Narvy service. Credentials come from the standard AWS chain only (profile,
-env vars, SSO, instance role): the CLI never takes a key as an argument and
-never sends one anywhere.
-"""
+"""AWS posture checks. Credentials come from the standard AWS chain only."""
 import boto3
 from botocore.exceptions import ClientError, NoCredentialsError, EndpointConnectionError
 import contextvars
@@ -17,14 +12,11 @@ from .rule_severity import stamp_items as _stamp_rule_severity
 
 logger = logging.getLogger(__name__)
 
-# Checks that errored inside an analyzer which keeps going (one bucket, one
-# user, one WAF scope). analyze_aws_security reads them into coverage, so a
-# check that did not run is a gap, never a pass.
+# A check that did not run is a coverage gap, never a pass.
 _partial_errors = contextvars.ContextVar("narvy_aws_partial_errors", default=None)
 
 
 def _note_skip(label, err):
-    """Record that `label` could not be checked (coverage becomes partial)."""
     logger.error(f"{label}: {err}")
     sink = _partial_errors.get()
     if sink is not None:
@@ -37,25 +29,13 @@ class CustomJSONEncoder(json.JSONEncoder):
         return super().default(obj)
 
 
-# ---------------------------------------------------------------------------
-# Severity model
-#
-# Every finding carries an explicit `severity`, so counts come from a real
-# field and never from a word in the text ("monitor critical metrics" is not
-# a critical finding).
-#
-# Severity vocabulary:
-#   critical | high | medium | low | info
-# ---------------------------------------------------------------------------
 SEV_CRITICAL = 'critical'
 SEV_HIGH = 'high'
 SEV_MEDIUM = 'medium'
 SEV_LOW = 'low'
 SEV_INFO = 'info'
 
-# Ports that are dangerous when reachable from 0.0.0.0/0. Admin/remote-access
-# and database/cache ports. Web ports (80/443) are intentionally NOT here —
-# being open to the world is the normal, expected configuration for them.
+# Ports 80 and 443 are left out on purpose: open to the world is normal for them.
 SENSITIVE_PORTS = {
     22: ('SSH', SEV_CRITICAL),
     3389: ('RDP', SEV_CRITICAL),
@@ -78,18 +58,15 @@ SENSITIVE_PORTS = {
     9000: ('Misc admin', SEV_MEDIUM),
 }
 
-# Web ports that are normal when world-open => INFO (visibility, not a vuln).
-# The EC2.18 authorized ports (narvy/cloud/rule_severity.py): 8080 is on the EC2.19
-# high-risk list and 8443 is not authorized, so neither is "normal" here.
 WEB_PORTS = {80, 443}
 
 _SEV_ORDER = {SEV_CRITICAL: 4, SEV_HIGH: 3, SEV_MEDIUM: 2, SEV_LOW: 1, SEV_INFO: 0}
 
 
 def _port_range(rule):
-    """Return (from_port, to_port) for an IpPermission rule, handling 'all'."""
+    """(from_port, to_port)."""
     proto = rule.get('IpProtocol')
-    if proto == '-1':  # all protocols / all ports
+    if proto == '-1':
         return (0, 65535)
     fp = rule.get('FromPort')
     tp = rule.get('ToPort')
@@ -103,14 +80,7 @@ def _port_range(rule):
 
 
 def _classify_open_rule(from_port, to_port):
-    """
-    Given a port range open to 0.0.0.0/0, return (severity, label).
-
-    - A range covering a sensitive port => that port's severity.
-    - A wide-open range (0-65535 / all) => CRITICAL (exposes everything).
-    - Only web ports => INFO.
-    - Anything else => MEDIUM (some non-web service exposed).
-    """
+    """(severity, label) of a port range open to 0.0.0.0/0."""
     span = to_port - from_port
     if from_port == 0 and to_port == 65535:
         return (SEV_CRITICAL, 'ALL ports (0-65535)')
@@ -133,14 +103,6 @@ def _classify_open_rule(from_port, to_port):
     return (SEV_MEDIUM, f'port {from_port}-{to_port}')
 
 def _boto3_client(service, endpoint_url=None, **kwargs):
-    """
-    Thin wrapper around boto3.client that threads endpoint_url through every
-    call.  When endpoint_url is None the call is identical to a plain
-    boto3.client() invocation — no behavioural change for production.
-    When endpoint_url is set (LocalStack / moto server-mode / tests) every
-    boto3 client created inside this module will hit that endpoint instead of
-    the real AWS API.
-    """
     if endpoint_url is not None:
         kwargs['endpoint_url'] = endpoint_url
     if 'config' not in kwargs:
@@ -148,7 +110,7 @@ def _boto3_client(service, endpoint_url=None, **kwargs):
             from botocore.config import Config
             from narvy.useragent import USER_AGENT
             kwargs['config'] = Config(user_agent_extra=USER_AGENT)
-        except Exception:  # noqa: BLE001 - the identity never blocks a scan
+        except Exception:  # noqa: BLE001
             pass
     return boto3.client(service, **kwargs)
 
@@ -163,16 +125,7 @@ def get_all_regions(endpoint_url=None):
     return [region['RegionName'] for region in response['Regions']]
 
 def analyze_security_groups(region, endpoint_url=None):
-    """
-    Flag security-group rules that expose ports to 0.0.0.0/0, severity-graded
-    by *which* port is exposed.
-
-    Port 80/443 open to the world is the normal config for a web server => INFO,
-    not a vuln. Reserve HIGH/CRITICAL for admin/db/cache ports (22/3389/3306/
-    6379/27017/5432/...) and all-ports rules. We emit ONE finding per
-    (security-group, rule) — not one per group — and never `break`, so a group
-    that opens both SSH and Postgres to the world produces both findings.
-    """
+    """One finding per rule, not per group."""
     ec2 = _boto3_client('ec2', endpoint_url=endpoint_url, region_name=region)
     response = ec2.describe_security_groups()
     vulnerable_groups = []
@@ -244,38 +197,26 @@ def analyze_s3_buckets(endpoint_url=None):
     return vulnerable_buckets
 
 def _has_console_access(iam, user_name):
-    """True iff the IAM user has a console login profile (a password).
-
-    Access-key-only users are service accounts — MFA is meaningless for them
-    (MFA gates the console password, not programmatic API keys). Flagging them
-    for 'no MFA' is a false positive the audit explicitly called out.
-    """
+    """Access-key-only users have no password for MFA to protect."""
     try:
         iam.get_login_profile(UserName=user_name)
         return True
     except ClientError as e:
         if e.response['Error']['Code'] == 'NoSuchEntity':
             return False
-        # On any other error, be conservative and treat as console user so we
-        # don't silently drop a real human; the MFA finding stays MEDIUM. The
-        # check is still a gap: console access was not read.
+        # On error, treat as a console user rather than hide a real one.
         _note_skip(f"iam_users/{user_name} login profile", e)
         return True
 
 
 def analyze_iam_users(endpoint_url=None):
-    """
-    Flag MFA only for users with CONSOLE access. Service accounts
-    (access-key-only, no login profile) are skipped — MFA does not apply to
-    programmatic keys, so flagging them was a guaranteed false positive.
-    """
     iam = _boto3_client('iam', endpoint_url=endpoint_url)
     response = iam.list_users()
     users_without_mfa = []
 
     for user in response['Users']:
         if not _has_console_access(iam, user['UserName']):
-            continue  # service account — MFA not applicable
+            continue
         mfa_devices = iam.list_mfa_devices(UserName=user['UserName'])
         if not mfa_devices['MFADevices']:
             users_without_mfa.append({
@@ -291,20 +232,13 @@ def analyze_iam_users(endpoint_url=None):
     return users_without_mfa
 
 def _as_list(value):
-    """IAM policy fields can be a scalar or a list; normalize to a list."""
     if value is None:
         return []
     return value if isinstance(value, list) else [value]
 
 
 def _statement_is_wildcard_admin(stmt):
-    """
-    True iff an Allow statement grants Action:* AND Resource:* (admin-equivalent),
-    parsed from the actual policy document — not guessed by policy name or by a
-    naive substring match on the serialized JSON.
-
-    Returns (is_admin, has_action_wildcard, has_resource_wildcard).
-    """
+    """(is_admin, has_action_wildcard, has_resource_wildcard)."""
     if not isinstance(stmt, dict):
         return (False, False, False)
     if stmt.get('Effect') != 'Allow':
@@ -319,14 +253,6 @@ def _statement_is_wildcard_admin(stmt):
 
 
 def analyze_iam_policies(endpoint_url=None):
-    """
-    Parse each customer-managed policy document and flag statements that grant
-    Action:* on Resource:* (admin-equivalent) — the real over-permission. Old
-    code matched the substrings '"Effect": "Allow"' and '"Resource": "*"'
-    anywhere in the serialized JSON, which fired on unrelated statements in the
-    same document (false positive). Severity HIGH for full admin wildcard,
-    MEDIUM for Resource:* with a service-scoped action wildcard.
-    """
     iam = _boto3_client('iam', endpoint_url=endpoint_url)
     policies = iam.list_policies(Scope='Local')['Policies']
     risky_policies = []
@@ -344,7 +270,7 @@ def analyze_iam_policies(endpoint_url=None):
             except (ValueError, TypeError):
                 continue
 
-        worst = None  # (severity, reason, rule id: narvy/cloud/rule_severity.py)
+        worst = None
         for stmt in _as_list(document.get('Statement')):
             is_admin, action_wild, resource_wild = _statement_is_wildcard_admin(stmt)
             if is_admin:
@@ -370,20 +296,11 @@ def analyze_iam_policies(endpoint_url=None):
     return risky_policies
 
 def analyze_vpc_configuration(region, endpoint_url=None):
-    """
-    A public route (igw-route 0.0.0.0/0) is the DEFINITION of a public subnet —
-    every default VPC has one, and it is required for any internet-facing
-    workload. On its own it is NOT a vulnerability (the audit found 16 of these,
-    all noise). We therefore SUPPRESS the default-VPC public-route findings and
-    only surface a NON-default VPC whose route table sends all traffic to an IGW
-    as INFO (informational visibility, never a flagged vuln).
-    """
     ec2 = _boto3_client('ec2', endpoint_url=endpoint_url, region_name=region)
     vpcs = ec2.describe_vpcs()['Vpcs']
     findings = []
 
     for vpc in vpcs:
-        # Default VPCs ALWAYS have an igw public route — pure AWS default, drop it.
         if vpc.get('IsDefault'):
             continue
         route_tables = ec2.describe_route_tables(
@@ -551,8 +468,6 @@ def analyze_eks(region, endpoint_url=None):
 
     for cluster_name in clusters:
         cluster = eks.describe_cluster(name=cluster_name)['cluster']
-        # EKS.1 fails when the endpoint is publicly accessible. The check used
-        # to fire on the opposite (public access OFF, the compliant setup).
         if cluster['resourcesVpcConfig'].get('endpointPublicAccess'):
             vulnerable_clusters.append({
                 'ClusterName': cluster_name,
@@ -691,7 +606,6 @@ def check_cis_compliance(endpoint_url=None):
     iam = _boto3_client('iam', endpoint_url=endpoint_url)
     compliance_issues = []
 
-    # Check 1.1: Avoid the use of the "root" account
     root_user = iam.get_account_summary()
     if root_user['SummaryMap']['AccountAccessKeysPresent'] > 0:
         compliance_issues.append({
@@ -703,7 +617,6 @@ def check_cis_compliance(endpoint_url=None):
                                'unrevocable account-wide access and cannot be scoped.')
         })
 
-    # Check 1.2: Ensure multi-factor authentication (MFA) is enabled for all IAM users that have a console password
     users = iam.list_users()['Users']
     for user in users:
         try:
@@ -721,10 +634,9 @@ def check_cis_compliance(endpoint_url=None):
             if e.response['Error']['Code'] != 'NoSuchEntity':
                 _note_skip(f"cis_compliance/CIS 1.2 {user['UserName']}", e)
 
-    # Check 1.3: Ensure credentials unused for 90 days or greater are disabled
     try:
         credential_report = None
-        for _ in range(5):  # Try up to 5 times
+        for _ in range(5):
             try:
                 credential_report = iam.get_credential_report()['Content']
                 break
@@ -732,7 +644,7 @@ def check_cis_compliance(endpoint_url=None):
                 if e.response['Error']['Code'] == 'ReportNotPresent':
                     logger.error("Credential report not found. Generating new report...")
                     iam.generate_credential_report()
-                    time.sleep(10)  # Wait for 10 seconds before trying again
+                    time.sleep(10)
                 else:
                     raise
 
@@ -742,14 +654,11 @@ def check_cis_compliance(endpoint_url=None):
             return compliance_issues
 
         credential_report = credential_report.decode('utf-8').split('\n')
-        for row in credential_report[1:]:  # Skip header
+        for row in credential_report[1:]:
             user_data = row.split(',')
-            if len(user_data) < 5:  # Ensure we have enough data
+            if len(user_data) < 5:
                 continue
             if user_data[3] == 'true' and user_data[4] != 'N/A' and user_data[4] != 'no_information':
-                # AWS credential-report timestamps come Z-suffixed
-                # (2026-06-15T16:54:14+00:00 OR ...Z). Normalize both so the
-                # CIS 1.3 unused-creds check doesn't silently abort the loop.
                 _ts = user_data[4].strip().replace('Z', '+00:00')
                 try:
                     last_used = datetime.fromisoformat(_ts)
@@ -777,7 +686,7 @@ def analyze_kms(region, endpoint_url=None):
 
     for key in keys:
         key_info = kms.describe_key(KeyId=key['KeyId'])['KeyMetadata']
-        if not key_info.get('KeyManager') == 'AWS':  # Only check customer-managed keys
+        if not key_info.get('KeyManager') == 'AWS':
             if not key_info.get('Enabled'):
                 vulnerable_keys.append({
                     'KeyId': key['KeyId'],
@@ -872,21 +781,11 @@ def analyze_cloudwatch(region, endpoint_url=None):
     return issues
 
 def _compute_passed_checks(report_lists):
-    """
-    Build the list of controls that PASSED, so the report shows "X passed / Y
-    failed" instead of a broken-looking "0 passed". A control passes when its
-    analyzer ran and produced no finding for that control.
-
-    `report_lists` is the dict of category -> finding list. We derive passes
-    for the account-level controls where 'no finding' is a meaningful PASS
-    (not just 'nothing of this resource type exists').
-    """
     passed = []
 
     def _passed(control, detail):
         passed.append({'control': control, 'status': 'pass', 'detail': detail})
 
-    # CIS root-account-access-keys: pass if no CIS 1.1 finding present.
     cis = report_lists.get('cis_compliance') or []
     if not any(c.get('CheckId') == 'CIS 1.1' for c in cis if isinstance(c, dict)):
         _passed('CIS 1.1 — root account has no access keys',
@@ -895,28 +794,23 @@ def _compute_passed_checks(report_lists):
         _passed('CIS 1.2 — all console users have MFA',
                 'No console user is missing MFA.')
 
-    # CloudTrail enabled: pass if cloudtrail list has no "No CloudTrail" finding.
     ct = report_lists.get('cloudtrail') or []
     if not any('No CloudTrail' in str(c.get('Issue', '')) for c in ct if isinstance(c, dict)):
         _passed('CloudTrail enabled', 'At least one CloudTrail trail is configured.')
 
-    # AWS Config enabled.
     cfg = report_lists.get('config') or []
     if not any('not enabled' in str(c.get('Issue', '')).lower() for c in cfg if isinstance(c, dict)):
         _passed('AWS Config enabled', 'A configuration recorder is present.')
 
-    # No public S3 buckets.
     if not (report_lists.get('s3_buckets') or []):
         _passed('No public S3 buckets', 'No bucket grants public AllUsers access.')
 
-    # No admin/db ports open to the world (only INFO web-port findings allowed).
     sgs = report_lists.get('ec2_security_groups') or []
     if not any(isinstance(s, dict) and s.get('severity') in (SEV_CRITICAL, SEV_HIGH)
                for s in sgs):
         _passed('No sensitive ports open to 0.0.0.0/0',
                 'No SSH/RDP/DB/cache port exposed to the internet.')
 
-    # No publicly-accessible RDS.
     rds = report_lists.get('rds_instances') or []
     if not any('Publicly' in str(r.get('Issue', '')) for r in rds if isinstance(r, dict)):
         _passed('No publicly-accessible RDS instances',
@@ -987,12 +881,6 @@ def generate_report(vulnerable_groups, vulnerable_buckets, users_without_mfa, ri
             'cloudtrail_issues': len(cloudtrail_issues),
             'cloudwatch_issues': len(cloudwatch_issues)
         },
-        # NOTE: renamed from 'general_recommendations' -> '_general_recommendations'.
-        # The route layer's get_all_findings() extends from every list value in
-        # the report, so these 18 generic boilerplate strings were being counted
-        # as 18 "findings" (and matched 'critical'/'high' substrings, inflating
-        # severity counts). The leading underscore + skip-list in the renderer
-        # keeps them as an appendix WITHOUT counting them as findings.
         '_general_recommendations': [
             "Regularly review and update your security configurations.",
             "Implement the principle of least privilege for all resources and users.",
@@ -1015,14 +903,6 @@ def generate_report(vulnerable_groups, vulnerable_buckets, users_without_mfa, ri
         ]
     }
 
-    # ------------------------------------------------------------------
-    # Severity from the ONE rule table (narvy/cloud/rule_severity.py):
-    # every finding gets the stable rule id of its check and the table's
-    # severity (the table follows AWS Security Hub FSBP / CIS; where no
-    # published control exists, the severity the emitter set is kept). An
-    # item no rule covers keeps the severity it has, none if it has none
-    # (undetermined, logged), never a per-category default.
-    # ------------------------------------------------------------------
     _stamp_rule_severity((k, v) for k, v in report.items()
                          if k not in ('summary', '_general_recommendations'))
     severity_counts = {SEV_CRITICAL: 0, SEV_HIGH: 0, SEV_MEDIUM: 0,
@@ -1042,18 +922,15 @@ def generate_report(vulnerable_groups, vulnerable_buckets, users_without_mfa, ri
     report['severity_summary'] = severity_counts
     report['total_findings'] = total
 
-    # Fix #4: record controls that PASSED so the report shows "X passed / Y
-    # failed" instead of a broken-looking "0 passed".
     report['passed_checks'] = _compute_passed_checks(report)
 
     return report
 
 def analyze_waf(region, endpoint_url=None):
     waf_regional = _boto3_client('waf-regional', endpoint_url=endpoint_url, region_name=region)
-    waf_global = _boto3_client('waf', endpoint_url=endpoint_url, region_name='us-east-1')  # WAF global est toujours dans us-east-1
+    waf_global = _boto3_client('waf', endpoint_url=endpoint_url, region_name='us-east-1')
     issues = []
 
-    # Analyse WAF régional
     try:
         regional_web_acls = waf_regional.list_web_acls()['WebACLs']
         for acl in regional_web_acls:
@@ -1070,7 +947,6 @@ def analyze_waf(region, endpoint_url=None):
     except ClientError as e:
         _note_skip(f"{region}/waf_regional", e)
 
-    # Analyse WAF global (CloudFront)
     try:
         global_web_acls = waf_global.list_web_acls()['WebACLs']
         for acl in global_web_acls:
@@ -1126,8 +1002,6 @@ def analyze_guardduty(region, endpoint_url=None):
                 'Recommendation': 'Enable GuardDuty for enhanced threat detection.'
             })
         
-        # GuardDuty severity levels: Critical 9.0-10.0, High 7.0-8.9
-        # (narvy/cloud/rule_severity.py): one finding per band, its own rule.
         critical = gd.list_findings(DetectorId=detector_id,
                                     FindingCriteria={'Criterion': {'severity': {'Gte': 9}}})
         if critical['FindingIds']:
@@ -1149,7 +1023,6 @@ def analyze_guardduty(region, endpoint_url=None):
 
     return issues
 def _verify_credentials(endpoint_url=None):
-    """The account id of the caller; raises immediately if boto3 cannot authenticate."""
     sts = _boto3_client('sts', endpoint_url=endpoint_url, region_name='us-east-1')
     try:
         return sts.get_caller_identity().get("Account") or ""
@@ -1172,18 +1045,13 @@ def _verify_credentials(endpoint_url=None):
 
 
 def analyze_aws_security(credentials=None, region=None, endpoint_url=None):
-    """Run every posture check with the standard AWS credential chain and return the report."""
     if credentials:
         raise ValueError("the CLI reads AWS credentials from the standard AWS chain only; "
                          "keys are never passed in")
     logger.info("Starting AWS Security Analysis (programmatic)...")
 
-    # Deliberately not wrapped: an auth failure must propagate instead of
-    # letting the per-check handlers below report an empty, clean scan.
     account_id = _verify_credentials(endpoint_url=endpoint_url)
 
-    # Analyzers that couldn't finish (AccessDenied, throttling), so a blind scan
-    # shows up as a coverage gap instead of a clean pass.
     coverage_errors = []
     partial_errors = []
     partial_token = _partial_errors.set(partial_errors)
@@ -1191,12 +1059,10 @@ def analyze_aws_security(credentials=None, region=None, endpoint_url=None):
         report, regions = _run_aws_checks(region, endpoint_url, coverage_errors)
     finally:
         _partial_errors.reset(partial_token)
-    # The global WAF scope is read once per region: one gap, not N.
     for err in partial_errors:
         if err not in coverage_errors:
             coverage_errors.append(err)
 
-    # Coverage: a scan that could not read some services/regions is NOT a clean 0.
     report["account_id"] = account_id
     report["coverage"] = {
         "status": "partial" if coverage_errors else "complete",
@@ -1210,8 +1076,6 @@ def analyze_aws_security(credentials=None, region=None, endpoint_url=None):
 
 
 def _run_aws_checks(region, endpoint_url, coverage_errors):
-    """(report, regions): every analyzer, each isolated; failures go to coverage_errors."""
-
     def _collect(dest, label, fn):
         try:
             dest.extend(fn())
@@ -1252,7 +1116,6 @@ def _run_aws_checks(region, endpoint_url, coverage_errors):
         coverage_errors.append(f"region enumeration (ec2:DescribeRegions): {e}")
         regions = []
 
-    # Each analyzer is isolated: one AccessDenied must not skip its siblings for the region.
     for reg in regions:
         logger.info(f"Analyzing region: {reg}")
         _collect(all_vulnerable_groups, f"{reg}/ec2_security_groups", lambda r=reg: analyze_security_groups(r, endpoint_url=endpoint_url))
@@ -1274,7 +1137,6 @@ def _run_aws_checks(region, endpoint_url, coverage_errors):
         _collect(all_vulnerable_kms_keys, f"{reg}/kms_keys", lambda r=reg: analyze_kms(r, endpoint_url=endpoint_url))
         _collect(all_waf_issues, f"{reg}/waf", lambda r=reg: analyze_waf(r, endpoint_url=endpoint_url))
 
-    # Account-scoped checks: run once against the primary region only.
     primary_region = regions[0] if regions else (region or 'us-east-1')
     _collect(all_cloudtrail_issues, "cloudtrail", lambda: analyze_cloudtrail(primary_region, endpoint_url=endpoint_url))
     _collect(all_config_issues, "config", lambda: analyze_config(primary_region, endpoint_url=endpoint_url))

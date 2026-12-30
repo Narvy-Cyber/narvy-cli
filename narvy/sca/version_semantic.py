@@ -1,23 +1,4 @@
-"""Version ordering per ecosystem, ported line by line from the public advisory database.
-
-A local copy of the database gives the same answers only if it orders
-versions the same way:
-
-    npm, Go, crates.io, SwiftURL, Hex   -> SemverVersion
-    NuGet                               -> NuGetVersion (4 numeric parts)
-    Pub                                 -> PubVersion
-    Maven                               -> MavenVersion (ComparableVersion)
-    PyPI                                -> PyPIVersion (PEP 440 + legacy)
-    RubyGems                            -> RubyGemsVersion (Gem::Version)
-    Packagist                           -> PackagistVersion (version_compare)
-
-plus the "coarse version" pre-filter (`coarse_min <= coarse(v) <= coarse_max`).
-
-Upstream quirks are kept: npm prerelease ordering is plain SemVer 2.0
-precedence; `v` prefixes are ignored; a 4th numeric part of an npm version
-moves into the build string; Go pseudo-versions sort as prereleases; unknown
-Maven qualifiers sort after known ones; PyPI legacy versions sort before every
-valid version.
+"""Version order of each ecosystem, the same as the public advisory database.
 
 Upstream code: Copyright 2025-2026 Google LLC, Apache License 2.0 (see NOTICE).
 Port: Narvy, same license for this file.
@@ -38,11 +19,7 @@ class VersionMismatch(ValueError):
     """Two versions from different ecosystems were compared."""
 
 
-# ---------------------------------------------------------------------------
-# Shared helpers (semantic/utilities.go, semantic/version.go)
-# ---------------------------------------------------------------------------
-
-# Go's big.Int.SetString(s, 10): optional sign, ASCII digits, nothing else.
+# Like Go: optional sign, ASCII digits, nothing else.
 _BIGINT_RE = re.compile(r"[+-]?[0-9]+\Z")
 
 
@@ -53,7 +30,6 @@ def _bigint(s: str) -> Optional[int]:
 
 
 def _atoi(s: str) -> Optional[int]:
-    # strconv.Atoi: same accepted syntax as SetString for our purposes.
     return _bigint(s)
 
 
@@ -72,17 +48,11 @@ def _cmp_components(a: List[int], b: List[int]) -> int:
 
 
 def _go_compare(a: str, b: str) -> int:
-    # strings.Compare is byte-wise on UTF-8; code point order is the same.
     return (a > b) - (a < b)
 
 
 def _is_ascii_digit(c: str) -> bool:
     return "0" <= c <= "9"
-
-
-# ---------------------------------------------------------------------------
-# SemVer-like (semantic/version-semver-like.go, version-semver.go)
-# ---------------------------------------------------------------------------
 
 
 def _parse_semver_like(line: str) -> Tuple[List[int], str]:
@@ -156,7 +126,7 @@ def _compare_build_components(a: str, b: str) -> int:
 class _Version:
     kind = ""
 
-    def cmp(self, other: "_Version") -> int:  # pragma: no cover - abstract
+    def cmp(self, other: "_Version") -> int:  # pragma: no cover
         raise NotImplementedError
 
     def _check(self, other: "_Version") -> None:
@@ -210,10 +180,6 @@ class PubVersion(_Version):
         wb = other.build.split("+", 1)[1] if "+" in other.build else ""  # type: ignore[attr-defined]
         return _go_compare(vb, wb)
 
-
-# ---------------------------------------------------------------------------
-# Maven (semantic/version-maven.go)
-# ---------------------------------------------------------------------------
 
 _MAVEN_D_TO_ND = re.compile(r"[^0-9][0-9]")
 _MAVEN_ND_TO_D = re.compile(r"[0-9][^0-9]")
@@ -360,10 +326,6 @@ class MavenVersion(_Version):
         return -1 if self._less_than(other) else 1  # type: ignore[arg-type]
 
 
-# ---------------------------------------------------------------------------
-# NuGet / Packagist (semantic/version-packagist.go)
-# ---------------------------------------------------------------------------
-
 _PKG_SEP = re.compile(r"[-_+]")
 _PKG_ND_D = re.compile(r"([^0-9.])([0-9])")
 _PKG_D_ND = re.compile(r"([0-9])([^0-9.])")
@@ -427,11 +389,6 @@ class PackagistVersion(_Version):
     def cmp(self, other: "_Version") -> int:
         self._check(other)
         return _cmp_packagist_components(self.components, other.components)  # type: ignore[attr-defined]
-
-
-# ---------------------------------------------------------------------------
-# RubyGems (semantic/version-rubygems.go)
-# ---------------------------------------------------------------------------
 
 
 def _canonicalize_rubygem(s: str) -> str:
@@ -500,10 +457,6 @@ class RubyGemsVersion(_Version):
         return 0
 
 
-# ---------------------------------------------------------------------------
-# PyPI (semantic/version-pypi.go)
-# ---------------------------------------------------------------------------
-
 _PYPI_LOCAL_SPLIT = re.compile(r"[._-]")
 _PYPI_PARTS = re.compile(r"(\d+|[a-z]+|\.|-)")
 _PYPI_RE = re.compile(
@@ -530,7 +483,6 @@ def _letter_version(letter: str, number: str) -> Tuple[str, Optional[int]]:
 
 
 def _go_split(pattern: "re.Pattern[str]", s: str) -> List[str]:
-    # regexp.Split(s, -1): an empty input yields [""] (same as re.split).
     return pattern.split(s)
 
 
@@ -585,7 +537,6 @@ class PyPIVersion(_Version):
     def cmp(self, other: "_Version") -> int:
         self._check(other)
         o: PyPIVersion = other  # type: ignore[assignment]
-        # legacy
         if self.legacy or o.legacy:
             if not self.legacy:
                 return 1
@@ -600,7 +551,6 @@ class PyPIVersion(_Version):
         d = _cmp_components(self.release, o.release)
         if d:
             return d
-        # pre
         a_t, b_t = self._pre_trick(), o._pre_trick()
         if a_t and b_t:
             d = 0
@@ -622,7 +572,6 @@ class PyPIVersion(_Version):
                 d = _sign(self.pre[1] - o.pre[1])
         if d:
             return d
-        # post
         if self.post[1] is None and o.post[1] is None:
             d = 0
         elif self.post[1] is None:
@@ -633,7 +582,6 @@ class PyPIVersion(_Version):
             d = _sign(self.post[1] - o.post[1])
         if d:
             return d
-        # dev
         if self.dev[1] is None and o.dev[1] is None:
             d = 0
         elif self.dev[1] is None:
@@ -644,7 +592,6 @@ class PyPIVersion(_Version):
             d = _sign(self.dev[1] - o.dev[1])
         if d:
             return d
-        # local
         for x, y in zip(self.local, o.local):
             xi, yi = _bigint(x), _bigint(y)
             if xi is not None and yi is not None:
@@ -658,11 +605,6 @@ class PyPIVersion(_Version):
             if c:
                 return c
         return _sign(len(self.local) - len(o.local))
-
-
-# ---------------------------------------------------------------------------
-# Ecosystem wrapper: "0" is below all
-# ---------------------------------------------------------------------------
 
 
 class _Zero(_Version):
@@ -697,19 +639,18 @@ def base_ecosystem(ecosystem: str) -> str:
 
 
 def supports(ecosystem: str) -> bool:
-    """True when the ecosystem has a ported version ordering."""
     return base_ecosystem(ecosystem) in _PARSERS
 
 
 def parse(ecosystem: str, version: str) -> _Version:
-    """Parse `version` for `ecosystem`. Raises InvalidVersion / KeyError."""
+    """Raises InvalidVersion or KeyError."""
     if version == "0":
         return _Zero()
     return _PARSERS[base_ecosystem(ecosystem)](version)
 
 
 def compare(a: _Version, b: _Version) -> int:
-    """-1 / 0 / +1. Raises VersionMismatch on mixed ecosystems."""
+    """-1, 0 or 1. Raises VersionMismatch on two ecosystems."""
     az, bz = isinstance(a, _Zero), isinstance(b, _Zero)
     if az or bz:
         if az and bz:
@@ -723,13 +664,9 @@ def compare_str(ecosystem: str, a: str, b: str) -> int:
 
 
 def sort_key(ecosystem: str):
-    """functools key for sorting version strings in `ecosystem` order."""
+    """Key to sort the versions of an ecosystem."""
     return cmp_to_key(lambda x, y: compare_str(ecosystem, x, y))
 
-
-# ---------------------------------------------------------------------------
-# Coarse versions
-# ---------------------------------------------------------------------------
 
 _MAX_PART = 99999999
 _COARSE_MIN = "00:00000000.00000000.00000000"
@@ -867,13 +804,9 @@ COARSE_MAX = _COARSE_MAX
 
 
 def coarse(ecosystem: str, version: str) -> str:
-    """Coarse version of `version`. Raises InvalidVersion / KeyError."""
+    """Raises InvalidVersion or KeyError."""
     return _COARSE[base_ecosystem(ecosystem)](version)
 
-
-# ---------------------------------------------------------------------------
-# Package-name normalisation (Ecosystem.NormalizePackageName)
-# ---------------------------------------------------------------------------
 
 _PYPI_NAME = re.compile(r"[-_.]+")
 

@@ -1,16 +1,17 @@
-"""Context gates for the Android regex rules: look at the call site or manifest element around a match."""
+"""Look at the code around a match to confirm or re-grade it."""
 from __future__ import annotations
 
+import os
 import re
 from typing import Any, Dict, Optional
 
-from . import secret_value_grade
+from . import secret_presentation, secret_value_grade
 
-# PendingIntent flags; the decompiler emits these as decimals (67108864 / 33554432).
+# PendingIntent flags, decimal in decompiled code.
 _FLAG_IMMUTABLE = 0x04000000
 _FLAG_MUTABLE = 0x02000000
 
-# Runaway guard on how far past the match to look for the closing paren or tag.
+# Limit on how far to look for the closing parenthesis or tag.
 _MAX_CALL_SPAN = 4000
 _MAX_ELEMENT_SPAN = 20000
 
@@ -20,9 +21,7 @@ _LAUNCHER_CATEGORIES = (
 )
 
 
-# Broadcast actions only the OS can send (same list as the platform's receiver
-# check): a receiver whose filters declare only these MUST be exported and is
-# not reachable by another app.
+# Broadcasts only the system can send.
 _PROTECTED_BROADCAST_PREFIXES = (
     "android.media.tv.action.",
     "android.media.tv.ACTION_",
@@ -101,7 +100,7 @@ def _is_protected_action(action: str) -> bool:
 
 def _balanced_span(content: str, open_index: int, limit: int,
                    opener: str = "(", closer: str = ")") -> Optional[str]:
-    """Text between `open_index` and its matching closer, or None if unclosed."""
+    """Text up to the matching closer, or None if unclosed."""
     depth = 1
     i = open_index
     end = min(len(content), open_index + limit)
@@ -135,12 +134,10 @@ def _split_top_level_args(args: str):
 
 def _pending_intent_gate(content: str, match: "re.Match",
                          finding: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-    """AND-CONF-009: read the flags argument the rule is named after."""
     args = _balanced_span(content, match.end(), _MAX_CALL_SPAN)
     if args is None:
         return finding
     parts = _split_top_level_args(args)
-    # flags is the 4th arg of PendingIntent.getActivity(...), last as fallback.
     candidates = []
     if len(parts) >= 4:
         candidates.append(parts[3])
@@ -150,7 +147,6 @@ def _pending_intent_gate(content: str, match: "re.Match",
     for flag_arg in candidates:
         if not flag_arg:
             continue
-        # `flags | 67108864` (decompiled FLAG_IMMUTABLE OR'ed onto a variable).
         literals = [int(t) for t in re.findall(r"(?<![\w.])-?\d+(?![\w.])", flag_arg)]
         if "|" in flag_arg and any(v & _FLAG_IMMUTABLE for v in literals):
             return None
@@ -176,14 +172,7 @@ _SDK_S_CHECK_RE = re.compile(
 
 
 def _is_guarded_passthrough(content: str, call_start: int, flag_var: str) -> bool:
-    """A compat wrapper forwarding the caller's own flags unchanged only below
-    Android 12 or when the caller already asked for FLAG_MUTABLE.
-
-    Recognised in source and in decompiled form (the branches may be inverted):
-    an SDK check against Android 12, a test of the FLAG_MUTABLE bit of the same
-    variable, and a sibling call adding FLAG_IMMUTABLE to that variable. The
-    mutability decision belongs to the caller; every other path is immutable.
-    """
+    """A wrapper that forwards the caller's own flags."""
     window = content[max(0, call_start - 400):call_start + 400]
     if not _SDK_S_CHECK_RE.search(window):
         return False
@@ -218,7 +207,6 @@ def _mark_explicit_mutable(finding: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def _component_element(content: str, start: int) -> str:
-    """The full manifest element starting at `start`, self-closing or not."""
     tag_match = re.match(r"<([\w.\-]+)", content[start:])
     if not tag_match:
         return content[start:start + _MAX_ELEMENT_SPAN]
@@ -234,9 +222,11 @@ def _component_element(content: str, start: int) -> str:
     return window
 
 
+_EXPORTED_MEDIUM_KINDS = frozenset(("activity", "receiver"))
+
+
 def _exported_component_gate(content: str, match: "re.Match",
                              finding: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-    """AND-CONF-004: a LAUNCHER entry point must be exported."""
     element = _component_element(content, match.start())
     if any(cat in element for cat in _LAUNCHER_CATEGORIES):
         return None
@@ -245,13 +235,13 @@ def _exported_component_gate(content: str, match: "re.Match",
     open_tag = element.split(">", 1)[0]
     name_m = _COMPONENT_NAME_RE.search(open_tag)
     actions = _ACTION_NAME_RE.findall(element)
-    # A receiver that only listens to OS-sent broadcasts must be exported and
-    # cannot be triggered by another app (same rule as the platform).
     if kind == "receiver" and actions and all(_is_protected_action(a) for a in actions):
         return None
-    if not name_m:
-        return finding
     out = dict(finding)
+    if kind in _EXPORTED_MEDIUM_KINDS:
+        out["severity"] = "MEDIUM"
+    if not name_m:
+        return out
     out["details"] = dict(finding.get("details") or {})
     out["details"]["description"] = (
         f'Exported {kind}: "{name_m.group(1)}". '
@@ -261,8 +251,6 @@ def _exported_component_gate(content: str, match: "re.Match",
     return out
 
 
-# Firebase resource keys are identifiers, not secrets, per Google
-# (firebase.google.com/docs/projects/api-keys): graded MEDIUM, not dropped.
 _FIREBASE_KEY_RESOURCE_NAMES = (
     "google_api_key", "google_crash_reporting_api_key", "google_app_id",
     "google_maps_key", "com.google.android.geo.api_key",
@@ -313,7 +301,6 @@ _UNQUOTED_VALUE_RE = re.compile(r"[:=][\s\"']*([^\s\"',;<>)]+)")
 
 def _name_only_secret_gate(content: str, match: "re.Match",
                            finding: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-    """Name-matched secret rules: grade the assigned value (see secret_value_grade)."""
     line_end = content.find("\n", match.start())
     text = content[match.start():line_end if line_end != -1 else len(content)]
     value = secret_value_grade.literal_from_text(text)
@@ -323,7 +310,55 @@ def _name_only_secret_gate(content: str, match: "re.Match",
     return secret_value_grade.apply(dict(finding), value)
 
 
+_TEMPLATE_QUOTES = {".dart": "\"'", ".kt": '"', ".kts": '"'}
+
+
+def _without_templates(text: str) -> str:
+    out, i = [], 0
+    while i < len(text):
+        if text[i] == "\\":
+            out.append(text[i:i + 2])
+            i += 2
+        elif text.startswith("${", i):
+            inner = _balanced_span(text, i + 2, len(text), "{", "}")
+            i = len(text) if inner is None else i + 3 + len(inner)
+        else:
+            m = re.compile(r"\$[A-Za-z_]\w*").match(text, i)
+            if m:
+                i = m.end()
+            else:
+                out.append(text[i])
+                i += 1
+    return "".join(out)
+
+
+_EXAMPLE_USER_RE = re.compile(
+    r"(?i)(?:(?:my|your)[_-]?)?(?:user(?:[_-]?(?:name|id))?|login|name|account|e?mail)|<[^>]*>|\{[^}]*\}")
+_EXAMPLE_HOST_RE = re.compile(r"(?i)(?:[\w-]+\.)*example(?:\.\w+)?(?![\w.-])")
+
+
+def _url_credentials_gate(content: str, match: "re.Match",
+                          finding: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    quotes = _TEMPLATE_QUOTES.get(os.path.splitext(str(finding.get("file_path") or "").lower())[1])
+    if not quotes:
+        return finding
+    line_start = content.rfind("\n", 0, match.start()) + 1
+    opened = [c for c in content[line_start:match.start()] if c in quotes]
+    literal = _without_templates(match.group(0).split("://", 1)[1])
+    if opened and opened[-1] in literal:
+        return None
+    user, _, password = literal.partition(":")
+    password = password.rstrip("@")
+    if not password:
+        return None
+    if quotes == _TEMPLATE_QUOTES[".dart"] and secret_presentation._is_pw_placeholder(password) and (
+            _EXAMPLE_USER_RE.fullmatch(user) or _EXAMPLE_HOST_RE.match(content, match.end())):
+        return None
+    return finding
+
+
 RULE_GATES = {
+    "AND-S-009": _url_credentials_gate,
     "AND-CONF-009": _pending_intent_gate,
     "AND-CONF-004": _exported_component_gate,
     "AND-S-005": _google_api_key_gate,
@@ -334,7 +369,7 @@ for _rid in ("AND-S-001", "AND-S-002", "AND-S-010", "IOS-OBJC-S-001", "IOS-OBJC-
 
 def apply_gate(rule_id: str, content: str, match: "re.Match",
                finding: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-    """Return the finding (possibly re-graded) or None to drop it. Never raises."""
+    """The finding, possibly re-graded, or None to drop it. Never raises."""
     gate = RULE_GATES.get(rule_id)
     if gate is None:
         return finding

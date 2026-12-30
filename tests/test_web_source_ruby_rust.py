@@ -310,13 +310,9 @@ def test_gemfile_lock_parsing_exact_versions_only():
     assert by_name["rack"].version == "2.2.4"
     assert all(d.ecosystem == "RubyGems" for d in deps)
 
-    # A 6-space-indented transitive requirement is a range, not a version:
-    # feeding vulnerability database `actionview@= 8.0.4` or `rake@>= 10.0` would be garbage.
     assert all(dep.version[0].isdigit() for dep in deps), [
         (d.name, d.version) for d in deps if not d.version[0].isdigit()
     ]
-    # Bundler's platform suffix must be stripped: vulnerability database keys RubyGems by the
-    # plain version, so "1.16.0-x86_64-linux" would match nothing.
     assert by_name["nokogiri"].version == "1.16.0"
 
 
@@ -388,7 +384,6 @@ def test_cargo_lock_parsing_registry_packages_only():
     by_name = {dep.name: dep for dep in deps}
     assert by_name["sqlx"].version == "0.7.3"
     assert all(dep.ecosystem == "crates.io" for dep in deps)
-    # Same fabricated-CVE failure mode as the Gemfile.lock GIT case.
     assert "demo-api" not in by_name, "workspace-local crate leaked into the crates.io query set"
     assert "patched-crate" not in by_name, "git-sourced crate leaked into the crates.io query set"
 

@@ -1,4 +1,4 @@
-"""Third-party scoping for iOS: vendor dirs in source mode, framework classification in binaries."""
+"""Tell app code from third-party code on iOS."""
 from __future__ import annotations
 
 import os
@@ -7,7 +7,7 @@ from typing import Any, Dict, Optional, Set, Tuple
 
 from ..scope_config import ScopeConfig, entry_matches, segment_prefix_match
 
-# Matched as exact path segments, never substrings (so "VendoredAssets" is safe).
+# Matched as whole path segments.
 IOS_VENDOR_DIR_NAMES = frozenset({
     "Pods",
     "Carthage",
@@ -19,8 +19,7 @@ IOS_VENDOR_DIR_NAMES = frozenset({
     "ModuleCache.noindex",
 })
 
-# Matched with `startswith`: every entry must be specific enough that no
-# first-party framework name can begin with it.
+# Prefixes: keep them specific, or an app's own framework would match.
 IOS_THIRD_PARTY_FRAMEWORK_PREFIXES = (
     "SwiftUI", "Combine", "Foundation", "UIKit", "CoreFoundation",
     "SwiftProtobuf",
@@ -49,7 +48,6 @@ IOS_THIRD_PARTY_FRAMEWORK_PREFIXES = (
     "HockeySDK", "BITHockeyKit", "Crashlytics",
     "UrbanAirship", "MoPub", "Chartboost", "Vungle", "IronSource", "AppLovin",
     "Tune", "Kochava", "Localytics", "Optimizely", "Appboy", "BrazeKit", "Braze",
-    # IQKeyboardManager ships as SPM sub-module frameworks sharing this prefix.
     "IQ",
     "MBProgressHUD", "Masonry", "ReachabilitySwift", "Reachability",
     "TTTAttributedLabel", "MJRefresh", "YYModel", "YYCache", "YYImage",
@@ -62,7 +60,7 @@ IOS_THIRD_PARTY_FRAMEWORK_PREFIXES = (
 )
 
 
-# Reverse-DNS roots take two segments when the leading one is a generic TLD.
+# Too generic alone: use two segments.
 _GENERIC_TLD_SEGMENTS = {"com", "org", "io", "net", "edu", "gov", "co"}
 
 
@@ -83,8 +81,7 @@ def bundle_ids_share_reverse_dns_root(bundle_id_a: Optional[str],
     return bool(root_a) and root_a == root_b
 
 
-# Case-insensitive, checked before the first-party root check. Never "org.cocoapods."
-# (stamped on first-party pods too); vendors need their SDK sub-namespace.
+# Never "org.cocoapods.": it is also stamped on the app's own pods.
 IOS_THIRD_PARTY_BUNDLE_ID_PREFIXES = (
     "com.lynxsft.",
     "com.facebook.sdk.",
@@ -122,7 +119,7 @@ def is_ios_vendor_dir_path(rel_path: str) -> bool:
 
 _PODFILE_LOCK_POD_RE = re.compile(r'^\s*-\s*([A-Za-z0-9_./+-]+?)(?:\s*\(|\s*$)', re.MULTILINE)
 
-# CocoaPods indents installed pods with exactly 2 spaces, constraints with 4+.
+# 2 spaces for an installed pod, 4 or more for a constraint.
 _PODFILE_LOCK_TOP_POD_RE = re.compile(r'^  - ([A-Za-z0-9_./+-]+?)(?:\s+\(([^)]+)\))?:?\s*$')
 
 
@@ -152,7 +149,7 @@ def get_vendored_pod_names(repo_root: str) -> Set[str]:
 
 
 def get_vendored_pods_with_versions(repo_root: str) -> Dict[str, str]:
-    """Top-level pod name to locked installed version, empty if unparseable."""
+    """Empty if unparseable."""
     section = _read_podfile_lock_pods_section(repo_root)
     if section is None:
         return {}
@@ -185,8 +182,8 @@ TIER_UNCONFIRMED = "unconfirmed"
 def classify_ios_framework(framework_name: str,
                             framework_bundle_id: Optional[str],
                             app_bundle_id: Optional[str]) -> Tuple[str, str]:
-    """(tier, reason) for one embedded framework, reason safe to show to a user."""
-    # Vendor check first: a bare dylib has no bundle id and would fall to first-party.
+    """(tier, reason shown to the user)."""
+    # First: a bare dylib has no bundle id.
     bundle_id_lower = framework_bundle_id.lower() if framework_bundle_id else None
 
     bundle_hit = bundle_id_lower is not None and any(
@@ -220,7 +217,7 @@ def classify_ios_framework(framework_name: str,
 def check_ios_override(framework_name: str,
                         framework_bundle_id: Optional[str],
                         config: Optional[ScopeConfig]) -> Optional[str]:
-    """'own', 'vendor' or None from a user-declared .narvy-scope.yml ('own' wins)."""
+    """'own' wins over 'vendor'."""
     if not config:
         return None
     name_lower = framework_name.lower()

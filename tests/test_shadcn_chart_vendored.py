@@ -1,9 +1,4 @@
-"""shadcn/ui chart component -> INFO (same decision as the narvy.io source scan).
-
-Only the upstream ChartStyle sink in components/ui/chart.tsx is downgraded.
-Every KEEP case below must stay at its rule severity. Fixtures are synthetic
-reproductions of the upstream component shape.
-"""
+"""Shadcn/ui chart component -> INFO."""
 import os
 
 import pytest
@@ -64,7 +59,6 @@ ${colorConfig
 export { ChartStyle }
 '''
 
-# Same component, prettier "semicolons + one-line" formatting (seen in the wild).
 CHART_SEMI = '''const THEMES = { light: "", dark: ".dark" } as const;
 
 const ChartStyle = ({ id, config }: { id: string; config: ChartConfig }) => {
@@ -152,20 +146,14 @@ class TestKept:
         assert f["severity"] == "HIGH"
 
     @pytest.mark.parametrize("mutate", [
-        # another value spliced into the generated CSS
         lambda s: s.replace("--color-${key}: ${color};", "--color-${key}: ${color}; ${window.location.hash}"),
-        # __html replaced by a prop
         lambda s: s.replace("__html: Object.entries(THEMES)", "__html: props.html + Object.entries(THEMES)"),
-        # THEMES no longer a constant
         lambda s: s.replace('const THEMES = { light: "", dark: ".dark" } as const',
                             'const THEMES = { light: "", dark: new URLSearchParams(location.search).get("t") } as const'),
-        # colorConfig built from something else
         lambda s: s.replace("Object.entries(config).filter(", "Object.entries(window.__cfg).filter("),
-        # a second sink in the same chart.tsx
         lambda s: s.replace("export { ChartStyle }",
                             "export const Raw = ({ html }) => <div dangerouslySetInnerHTML={{ __html: html }} />\n"
                             "export { ChartStyle }"),
-        # style swapped for a div
         lambda s: s.replace("<style\n      dangerously", "<div\n      dangerously"),
     ])
     def test_modified_chart_stays_high(self, tmp_path, mutate):

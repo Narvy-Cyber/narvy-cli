@@ -1,4 +1,4 @@
-"""Load `.narvy-scope.yml` (own/vendor overrides). Never raises; a bad file gives EMPTY."""
+"""Load `.narvy-scope.yml`. Never raises: a bad file gives EMPTY."""
 from __future__ import annotations
 
 import os
@@ -17,7 +17,7 @@ MAX_ENTRIES_PER_LIST = 500
 
 
 class ScopeConfig(NamedTuple):
-    """Validated config: lower-cased patterns, exact unless they end in `*`."""
+    """Patterns are exact unless they end in `*`."""
     own: FrozenSet[str] = frozenset()
     vendor: FrozenSet[str] = frozenset()
     reasons: Dict[str, str] = {}
@@ -35,14 +35,12 @@ def _warn(msg: str) -> None:
 
 
 def entry_matches(entry: str, candidate: str) -> bool:
-    """Match an undelimited token: exact, or prefix if entry ends in '*'. Args lower-cased."""
     if entry.endswith("*"):
         return candidate.startswith(entry[:-1])
     return candidate == entry
 
 
 def segment_prefix_match(entry: str, candidate: str, delimiter: str = ".") -> bool:
-    """Whole-segment prefix match for delimiter-separated identifiers. Args lower-cased."""
     e = entry[:-1] if entry.endswith("*") else entry
     e = e.rstrip(delimiter)
     if not e:
@@ -53,12 +51,10 @@ def segment_prefix_match(entry: str, candidate: str, delimiter: str = ".") -> bo
 
 
 def find_scope_config_path(target_path: str) -> Optional[str]:
-    """First `.narvy-scope.yml` in the cwd, then next to target_path."""
     target_dir = target_path if os.path.isdir(target_path) else os.path.dirname(
         os.path.abspath(target_path))
     target_dir = target_dir or "."
 
-    # cwd is checked before the target dir.
     for base in (os.getcwd(), target_dir):
         for name in SCOPE_CONFIG_FILENAMES:
             candidate = os.path.join(base, name)
@@ -68,7 +64,6 @@ def find_scope_config_path(target_path: str) -> Optional[str]:
 
 
 def _parse_entry(item, key: str, path: str):
-    """Return (name, reason) for one list item, or None if it is malformed."""
     if isinstance(item, str):
         name = item.strip()
         if not name:
@@ -90,7 +85,6 @@ def _parse_entry(item, key: str, path: str):
 
 
 def _as_pattern_list(data: dict, key: str, path: str):
-    """(name, reason) tuples in file order, or None if data[key] is malformed."""
     val = data.get(key)
     if val is None:
         return []
@@ -117,13 +111,11 @@ def _strip_star(pattern: str) -> str:
 
 
 def _patterns_overlap(a: str, b: str) -> bool:
-    """Load-time heuristic: could an own and a vendor pattern both match?"""
     sa, sb = _strip_star(a), _strip_star(b)
     return sa == sb or sa.startswith(sb) or sb.startswith(sa)
 
 
 def load_scope_config(target_path: str) -> ScopeConfig:
-    """Auto-detect and parse the scope config. Never raises: degrades to EMPTY."""
     path = find_scope_config_path(target_path)
     if path is None:
         return EMPTY
@@ -156,7 +148,7 @@ def load_scope_config(target_path: str) -> ScopeConfig:
     own_names = {name for name, _ in own_entries}
     vendor_names = {name for name, _ in vendor_entries}
 
-    # Identical entry in both lists: ambiguous, drop from both.
+    # In both lists: ambiguous, dropped from both.
     conflicts = own_names & vendor_names
     if conflicts:
         plural = len(conflicts) != 1
@@ -169,7 +161,6 @@ def load_scope_config(target_path: str) -> ScopeConfig:
         own_names -= conflicts
         vendor_names -= conflicts
 
-    # Two patterns that could both match: warn, drop neither ('own' wins at match time).
     overlap_pairs = sorted({
         (o, v) for o in own_names for v in vendor_names if _patterns_overlap(o, v)
     })

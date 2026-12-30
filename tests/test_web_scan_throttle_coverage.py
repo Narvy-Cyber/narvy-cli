@@ -1,5 +1,4 @@
-"""A throttled or unanswering target: throttled checks run again more slowly, and what never
-got a real answer is reported as incomplete coverage, never as a complete scan."""
+"""What a throttled target never answered is reported as incomplete coverage."""
 import argparse
 import json
 import os
@@ -14,8 +13,6 @@ from narvy.web.scanner import WebEngineScanner
 
 from narvy import externals as _ext
 
-# Third-party tool names come from narvy.externals (the one file that must name
-# them to download them), never spelled out here.
 ENGINE_NAMES = (_ext.WEB_ENGINE_EXE.lower(), _ext.ENGINE_EXE.lower(),
                 _ext.web_engine_url("x").split("/")[3].lower())
 
@@ -32,8 +29,6 @@ def _template(tmp_path, tid):
     p.write_text(f"id: {tid}\n\ninfo:\n  name: {tid}\n\nhttp:\n  - method: GET\n    path:\n      - \"{{{{BaseURL}}}}\"\n")
     return str(p)
 
-
-# --- parsing --------------------------------------------------------------------------------
 
 def test_stored_answers_are_counted_per_check_with_retry_after(tmp_path):
     d = tmp_path / "resp" / "http"
@@ -61,8 +56,6 @@ def test_answer_status_of_a_finding():
     assert throttle.raw_answer_status({}) is None
 
 
-# --- ledger ----------------------------------------------------------------------------------
-
 def _round(by_id, errors=None, retry_after=None):
     return {"answers": {"by_id": by_id, "retry_after": retry_after}, "errors": errors or {}}
 
@@ -87,7 +80,6 @@ def test_ledger_reruns_only_throttled_or_failed_checks(tmp_path):
 def test_rerun_rate_follows_the_rate_the_target_really_answered_at(tmp_path):
     paths = [_template(tmp_path, f"t{i}") for i in range(10)]
     led = throttle.AnswerLedger()
-    # The narvy.io case: 20 req/s allowed, 50 sent, about 42% real answers.
     led.record(_round({f"t{i}": {429 if i < 6 else 200: 1} for i in range(10)}), paths)
     assert led.next_rate(50) == 16
     led.record(_round({f"t{i}": {200: 1} for i in range(10)}), paths)
@@ -135,13 +127,12 @@ def test_no_answer_recorded_at_all_is_not_complete(tmp_path):
     assert [n["code"] for n in notes] == ["answers_unverified"]
 
 
-def test_rate_limited_wording_matches_the_platform_and_names_no_engine(tmp_path):
+def test_rate_limited_wording_names_no_engine(tmp_path):
     a, b = _template(tmp_path, "a"), _template(tmp_path, "b")
     led = throttle.AnswerLedger()
     led.record(_round({"a": {429: 3}, "b": {200: 1}}, errors={b: 1}), [a, b])
     notes = throttle.coverage_notes(led.summary(2, 50, 2))
     assert [n["code"] for n in notes] == ["rate_limited_by_target", "checks_unanswered"]
-    # Same sentence as the platform's webRateLimited coverage notice.
     assert notes[0]["message"].startswith(
         "Incomplete coverage: the target rate-limited the scanner (3 HTTP 429/503 responses), "
         "so coverage is reduced.")
@@ -150,17 +141,12 @@ def test_rate_limited_wording_matches_the_platform_and_names_no_engine(tmp_path)
         assert not any(e in n["message"].lower() for e in ENGINE_NAMES)
 
 
-# --- scan(): rounds against a fake engine ----------------------------------------------------
-
 class FakeEngine:
-    """Answers each run from `plan`: one dict per run, {template id: [statuses]}; a finding is
-    written for each id in `matches` on every answer it gets."""
 
     def __init__(self, plan, matches=(), errors=None, clusters=None, error_types=None, after=None):
         self.plan = list(plan)
         self.error_types = error_types or {}
         self.after = after
-        # {"cluster-<hash>": [member ids]}: one request for all, filed under the cluster.
         self.clusters = clusters or {}
         self.matches = set(matches)
         self.errors = errors or [{}] * len(self.plan)
@@ -230,11 +216,9 @@ def _rates(engine):
 
 
 def test_throttled_checks_are_rerun_slower_and_the_finding_comes_back(fake_scan):
-    # The run of 2026-12-17: the CSP check hit the target's limit and its finding vanished.
     engine = FakeEngine([{"tech": [200], "csp": [429], "git": [404]},
                          {"csp": [200]}], matches=("tech", "csp"))
     out, sleeps = fake_scan(engine)
-    # 2 of 3 answers were real: 80% of 50 * 2/3 = 26, at most half of 50.
     assert _rates(engine) == [50, 25]
     assert len(engine.calls) == 2
     assert sorted(f["template_id"] for f in out["findings"]) == ["csp", "tech"]
@@ -266,7 +250,6 @@ def test_a_target_that_keeps_throttling_is_reported_incomplete(fake_scan):
                          {"csp": [429], "git": [429]},
                          {"csp": [429], "git": [200]}], matches=("tech",))
     out, sleeps = fake_scan(engine)
-    # 1 of 3 real answers: 80% of 50 / 3 = 13; then none: a tenth of 13, at least 1.
     assert _rates(engine) == [50, 13, 1]
     assert out["success"] is True
     assert out["coverage_incomplete"] is True
@@ -304,8 +287,6 @@ def test_the_stored_answers_are_deleted_after_the_scan(fake_scan):
         assert not os.path.exists(cmd[cmd.index("-store-resp-dir") + 1])
         assert not os.path.exists(cmd[cmd.index("-elog") + 1])
 
-
-# --- CLI output ------------------------------------------------------------------------------
 
 def _cli(monkeypatch, tmp_path, result, fmt="text", fail_on=None):
     monkeypatch.setattr(cli_main, "web_validate_url", lambda u: None)
@@ -373,10 +354,7 @@ def test_a_rerun_too_slow_to_finish_is_not_started_and_the_gap_is_reported(fake_
     assert "re-run" not in note["message"]
 
 
-# --- checks that share one request ------------------------------------------------------------
-
 def test_a_throttled_shared_request_reruns_the_checks_that_had_no_answer_of_their_own(fake_scan):
-    # The engine sends one GET / for csp and git and files the answer as cluster-x.
     engine = FakeEngine([{"tech": [200], "cluster-x": [429]}, {"cluster-x": [200]}],
                         matches=("csp",), clusters={"cluster-x": ["csp", "git"]})
     out, _ = fake_scan(engine)
@@ -414,8 +392,6 @@ def test_a_failed_shared_request_is_reported_unanswered(fake_scan):
     assert "Up to 2 of 3 checks got no answer" in note["message"]
 
 
-# --- 1.3.18 review fixes --------------------------------------------------------------------
-
 def _ssl_template(tmp_path, tid):
     p = tmp_path / "tpl" / f"{tid}.yaml"
     p.parent.mkdir(exist_ok=True)
@@ -429,7 +405,6 @@ def test_template_protocol_is_read_from_the_template(tmp_path):
 
 
 def test_a_refused_tls_handshake_is_not_a_lost_answer(fake_scan, monkeypatch, tmp_path):
-    # A TLS 1.2+ site refuses the deprecated-TLS checks: that refusal is their answer.
     ssl_paths = [_ssl_template(tmp_path, t) for t in ("deprecated-tls", "weak-cipher-suites")]
     monkeypatch.setattr(WebEngineScanner, "_filter_get_only_templates",
                         classmethod(lambda cls, t, root=None: [_template(tmp_path, x) for x in ("tech", "csp", "git")]
@@ -468,7 +443,6 @@ def test_a_503_limiter_is_decided_on_the_first_run(tmp_path):
     led = throttle.AnswerLedger()
     led.record(_round({f"t{i}": {503 if i < 30 else 200: 1} for i in range(60)}), paths)
     assert led.is_503_limiter()
-    # The re-runs leave 2 checks on 503: fewer than 10, but this target throttles with 503.
     led.record(_round({f"t{i}": {503 if i < 2 else 200: 1} for i in range(30)}), paths[:30])
     s = led.summary(1, 50, 25)
     assert s["rate_limited"] is True

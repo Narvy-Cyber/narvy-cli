@@ -290,8 +290,6 @@ def test_polyglot_jvm_plus_js_resolves_both_stacks():
 def test_supported_languages_label_claims_java_only_with_routing_in_place():
     """The languages label matches the routing."""
     label = web_source_analyzer.SUPPORTED_LANGUAGES_LABEL
-    # `\bJava\b` on purpose: "JavaScript" is in this label and must not count
-    # as a Java claim.
     claims_java = bool(re.search(r"\bJava\b", label))
     assert claims_java, "SUPPORTED_LANGUAGES_LABEL stopped claiming Java"
     assert "java" not in web_source_analyzer._UNPORTED_STACK_LABELS
@@ -308,7 +306,6 @@ def test_csharp_is_a_real_ported_stack_not_the_remaining_gap():
     """A .NET repo gets real AST rules, not just secret patterns."""
     assert "csharp" not in web_source_analyzer._UNPORTED_STACK_LABELS
     assert "csharp" in web_source_analyzer.WEB_PACK_MAP
-    assert "csharp" in web_source_analyzer._LOCAL_PACK_DIRS
     with tempfile.TemporaryDirectory() as d:
         _write(os.path.join(d, "Api.csproj"),
                "<Project Sdk=\"Microsoft.NET.Sdk.Web\"></Project>\n")

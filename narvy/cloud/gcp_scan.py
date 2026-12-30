@@ -1,10 +1,4 @@
-"""GCP posture checks (IAM, storage, compute, SQL, GKE, logging...) on one project.
-
-Same checks as the hosted Narvy service. Credentials come from Google Application Default Credentials
-only (gcloud auth application-default login, GOOGLE_APPLICATION_CREDENTIALS,
-workload identity, metadata server): the CLI never takes a key as an argument
-and never sends one anywhere.
-"""
+"""GCP posture checks. Credentials come from Application Default Credentials only."""
 from datetime import datetime
 import google.auth
 from google.auth.transport.requests import Request
@@ -17,40 +11,23 @@ from .rule_severity import stamp_items as _stamp_rule_severity
 
 logger = logging.getLogger(__name__)
 
-# Minimum fraction of API calls that must return 403/401 before we flag the
-# scan result as incomplete.  0.5 = at least half the checked APIs were denied.
+# Share of denied calls (401/403) that marks a scan incomplete.
 _PERMISSION_DENIED_THRESHOLD = 0.5
 
-#Fonctionne sur un projet et sur la base des creds obtenus à modifier dans credentials_path
 
-# The credentials object of the last scan, read by narvy.cloud.upload to make
-# sure none of its secrets reaches an upload. Never written to a report.
+# Used by upload.py to check that no secret leaves. Never written to a report.
 last_credentials = None
 
 _SCOPES = ["https://www.googleapis.com/auth/cloud-platform.read-only"]
 
 
 def get_credentials():
-    """(credentials, project) from Application Default Credentials, refreshed."""
     credentials, project = google.auth.default(scopes=_SCOPES)
     credentials.refresh(Request())
     return credentials, project
 
 def make_request(url, credentials, _scan_ctx=None):
-    """
-    Perform a single GCP REST API GET.
-
-    Args:
-        url: API endpoint URL.
-        credentials: Authenticated GCP credentials.
-        _scan_ctx: Optional mutable dict tracking permission failures across the
-                   scan.  When provided, 'total_calls' and 'denied_apis' keys
-                   are updated so analyze_gcp_security() can decide whether the
-                   result is trustworthy.
-
-    Returns:
-        Parsed JSON dict on 200, None otherwise.
-    """
+    """Parsed JSON on 200, else None."""
     if _scan_ctx is not None:
         _scan_ctx['total_calls'] = _scan_ctx.get('total_calls', 0) + 1
 
@@ -58,27 +35,20 @@ def make_request(url, credentials, _scan_ctx=None):
     try:
         response = requests.get(url, headers=headers, timeout=30)
     except requests.exceptions.RequestException as e:
-        # No answer: those resources were not assessed (a gap, never clean).
         logger.warning(f"Error accessing {url}: {type(e).__name__}")
         _gap(_scan_ctx, 'failed_apis', f"{url} ({type(e).__name__})")
         return None
     if response.status_code == 200:
         return response.json()
 
-    # 401 / 403 = permission denied or auth failure: tracked apart so the
-    # scan says "incomplete" instead of a silent clean result.
     if response.status_code in (401, 403):
         logger.warning(f"Permission denied accessing {url}: HTTP {response.status_code}")
         _gap(_scan_ctx, 'denied_apis', url)
     elif response.status_code == 429 or response.status_code >= 500:
-        # Quota / server error: the check did not run, a coverage gap too.
         logger.warning(f"Error accessing {url}: HTTP {response.status_code}")
         _gap(_scan_ctx, 'failed_apis', f"{url} (HTTP {response.status_code})")
     else:
-        # 404: the API / service is not enabled or the
-        # resource does not exist, i.e. the service is not in use. Nothing
-        # there to assess, so not a gap. Other 4xx: same rule (only 401/403,
-        # 429, 5xx and network errors make a scan PARTIAL).
+        # Other 4xx: the service is not in use, so not a gap.
         logger.info(f"Not in use: {url}: HTTP {response.status_code}")
 
     return None
@@ -316,8 +286,7 @@ def analyze_dataproc(credentials, project_id, _scan_ctx=None):
 def analyze_monitoring(credentials, project_id, _scan_ctx=None):
     url = f"https://monitoring.googleapis.com/v3/projects/{project_id}/alertPolicies"
     data = make_request(url, credentials, _scan_ctx=_scan_ctx)
-    # None = the API did not answer 200 (403 lands in denied_apis, reported as
-    # coverage): not assessed, never a finding.
+    # None = not assessed, never a finding.
     if data is not None and not data.get('alertPolicies'):
         return [{
             'Issue': 'No alert policies found',
@@ -328,7 +297,7 @@ def analyze_monitoring(credentials, project_id, _scan_ctx=None):
 def analyze_audit_logs(credentials, project_id, _scan_ctx=None):
     url = f"https://logging.googleapis.com/v2/projects/{project_id}/sinks"
     data = make_request(url, credentials, _scan_ctx=_scan_ctx)
-    # None = not assessed (see analyze_monitoring), never a finding.
+    # None = not assessed, never a finding.
     if data is not None and not data.get('sinks'):
         return [{
             'Issue': 'No log sinks found',
@@ -339,7 +308,7 @@ def analyze_audit_logs(credentials, project_id, _scan_ctx=None):
 def analyze_security_center(credentials, project_id, _scan_ctx=None):
     url = f"https://securitycenter.googleapis.com/v1/projects/{project_id}/sources"
     data = make_request(url, credentials, _scan_ctx=_scan_ctx)
-    # None = not assessed (see analyze_monitoring), never a finding.
+    # None = not assessed, never a finding.
     if data is not None and not data.get('sources'):
         return [{
             'Issue': 'Security Command Center not configured',
@@ -362,9 +331,6 @@ def analyze_secret_manager(credentials, project_id, _scan_ctx=None):
     return vulnerable_secrets
 
 def generate_report(project_id, all_vulnerabilities):
-    # Rule id + severity of every finding from the ONE rule table
-    # (narvy/cloud/rule_severity.py); an unmapped item stays without
-    # severity (undetermined) and is logged.
     _stamp_rule_severity(all_vulnerabilities.items())
     report = {
         'timestamp': datetime.now().isoformat(),
@@ -395,11 +361,6 @@ def generate_report(project_id, all_vulnerabilities):
     return report
 
 def analyze_gcp_security(project_id=None):
-    """Analyze one GCP project's security configuration with ADC credentials.
-
-    Auth errors propagate. A report may carry 'scan_incomplete: True' and
-    'denied_apis' when the identity lacks permissions: never a clean result.
-    """
     global last_credentials
     credentials, adc_project = get_credentials()
     last_credentials = credentials
@@ -408,8 +369,6 @@ def analyze_gcp_security(project_id=None):
         raise ValueError("no GCP project: pass --project or set one with "
                          "`gcloud config set project`")
 
-    # Shared scan context: tracks total API calls and any permission-denied hits
-    # so we can surface an "incomplete" warning instead of a silent clean result.
     _scan_ctx = {'total_calls': 0, 'denied_apis': [], 'failed_apis': []}
 
     all_vulnerabilities = {
@@ -437,14 +396,11 @@ def analyze_gcp_security(project_id=None):
 
     report = generate_report(project_id, all_vulnerabilities)
 
-    # --- Permission-denied incomplete-scan detection ---
     total_calls = _scan_ctx.get('total_calls', 0)
     denied_apis = _scan_ctx.get('denied_apis', [])
     denied_count = len(denied_apis)
 
     if total_calls > 0 and (denied_count / total_calls) >= _PERMISSION_DENIED_THRESHOLD:
-        # Significant fraction of APIs were denied.  The 0-finding result is NOT
-        # a clean bill of health — it's an under-permissioned scan.
         report['scan_incomplete'] = True
         report['scan_incomplete_reason'] = (
             f"Service account lacks permissions for {denied_count}/{total_calls} APIs checked. "
@@ -458,14 +414,11 @@ def analyze_gcp_security(project_id=None):
             f"Denied APIs: {denied_apis}"
         )
     elif denied_count > 0:
-        # Some denials but below threshold — surface as a warning, not incomplete
         report['permission_warnings'] = denied_apis
         report['permission_warning_message'] = (
             f"Some APIs returned permission-denied ({denied_count}/{total_calls}). "
             f"Results may be missing coverage for: {', '.join(denied_apis)}"
         )
 
-    # Calls that got no usable answer (429 / 404 / 5xx / network): those
-    # checks did not run, the result is PARTIAL whatever their count.
     report['failed_apis'] = list(_scan_ctx.get('failed_apis') or [])
     return report

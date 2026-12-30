@@ -1,13 +1,4 @@
-"""--upload app identity, --app, the asset-limit message and the wording
-fixes (CI use).
-
-* the upload sends the git remote (credentials stripped) and branch of the
-  scanned folder when it is the ROOT of a checkout, never a parent repo's;
-* --app NAME_OR_ID is sent as `app` and only with --upload;
-* a 402 says what was looked for and how to target an existing app;
-* the SCA line and the closing sentence use one count and one label;
-* "free rule set" / "paid plan" wording only for a free-tier user.
-"""
+"""--upload app identity, --app, the asset-limit message and the wording fixes (CI use)."""
 import os
 import shutil
 import subprocess
@@ -28,8 +19,6 @@ def _git(cwd, *args):
                         "GIT_CONFIG_NOSYSTEM": "1"})
 
 
-# --------------------------------------------------------------- git identity
-
 @pytest.mark.parametrize("url,expected", [
     ("https://gitlab-ci-token:glpat-SECRET@gitlab.com/shop/api.git", "https://gitlab.com/shop/api.git"),
     ("https://x-access-token:ghs_SECRET@github.com:443/a/b", "https://github.com:443/a/b"),
@@ -37,11 +26,9 @@ def _git(cwd, *args):
     ("git@github.com:a/b.git", "github.com:a/b.git"),
     ("ssh://git@github.com/a/b.git", "ssh://github.com/a/b.git"),
     ("", None),
-    # unencoded / # ? in the password: urlsplit raised or kept a fragment
     ("https://ci:pa/ss#wo?rd@gitlab.com/shop/api.git", "https://gitlab.com/shop/api.git"),
     ("https://ci:pa:ss@gitlab.com:notaport/shop/api.git", "https://gitlab.com/shop/api.git"),
     ("https://ci:x@gitlab.com:99999/shop/api.git", "https://gitlab.com/shop/api.git"),
-    # scheme-less user:SECRET@host/o/r
     ("deploy:SECRET@github.com/o/r", "github.com/o/r"),
     ("deploy:SECRET@github.com:o/r.git", "github.com:o/r.git"),
     ("not a url", None),
@@ -61,8 +48,6 @@ def test_git_identity_never_raises(monkeypatch, tmp_path):
 
 
 def test_malformed_remote_with_secret_never_echoed(monkeypatch, tmp_path, capsys):
-    """Real checkout whose remote has an unencoded password: upload goes on,
-    no fragment of the password is printed, even on a 402."""
     if not shutil.which("git"):
         pytest.skip("git not installed")
     repo = tmp_path / "shop"
@@ -115,8 +100,6 @@ def test_git_identity_not_a_repo(tmp_path):
     assert repo_identity.git_identity(str(tmp_path / "missing")) == (None, None)
 
 
-# --------------------------------------------------------------- uploader body
-
 def test_ingest_results_sends_identity_fields(monkeypatch):
     seen = {}
 
@@ -138,8 +121,6 @@ def test_ingest_results_sends_identity_fields(monkeypatch):
     assert not {"app", "git_remote", "git_branch"} & set(seen["body"])
 
 
-# --------------------------------------------------------------- 402 message
-
 def test_asset_limit_message_says_what_it_tried_and_how_to_target():
     data = {"error": "asset_limit_exceeded", "current": 10, "max": 10, "upgrade_url": "/billing",
             "tried": ['name "microservices-demo-main"', 'name "microservices-demo"']}
@@ -148,13 +129,11 @@ def test_asset_limit_message_says_what_it_tried_and_how_to_target():
     assert 'name "microservices-demo-main", name "microservices-demo"' in msg
     assert "--app <name or app ID>" in msg and "narvy scans" in msg
     assert "/billing" in msg
-    # Old server (no "tried"): what the CLI sent.
     old = dict(data)
     old.pop("tried")
     msg = cli_main._format_asset_limit_error(old, tried=['git remote https://github.com/a/b.git',
                                                           'name "b-main"'])
     assert 'its git remote, name "b-main"' in msg and "github.com" not in msg
-    # Commands without --app keep the plain message.
     assert "--app" not in cli_main._format_asset_limit_error(data)
 
 
@@ -174,7 +153,6 @@ def test_submit_sends_folder_name_remote_and_app(monkeypatch, tmp_path):
     target = tmp_path / "microservices-demo-main"
     target.mkdir()
     cli_main._submit_results_ingest([], "web-source", str(target))
-    # A checkout with a remote is named after the repository, not the folder.
     assert calls[-1]["app_name"] == "b"
     assert calls[-1]["git_remote"] == "https://github.com/a/b.git" and calls[-1]["app"] is None
     cli_main._submit_results_ingest([], "web-source", str(target), app="microservices-demo")
@@ -216,8 +194,6 @@ def test_app_flag_requires_results_upload(tmp_path, upload, upload_binary, app):
     assert e.value.code == cli_main.EXIT_BAD_TARGET
 
 
-# --------------------------------------------------------------- wording
-
 def test_sca_line_counts_distinct_advisories():
     line = cli_main._sca_result_line({"unique_dependencies_checked": 481, "cves_found": 127,
                                       "advisories_found": 109, "vulnerable_dependencies": 28})
@@ -246,22 +222,20 @@ def test_on_free_tier(monkeypatch, creds, free):
     assert cli_main._on_free_tier() is free
 
 
-def test_premium_note_wording_by_tier():
+def test_online_checks_note_wording_by_tier():
     counts = {"dotnet": 10, "flask": 10}
-    free = source_analyzer.premium_checks_note(counts, free_tier=True)
-    paid = source_analyzer.premium_checks_note(counts, free_tier=False)
-    assert "free rule set" in free and "paid plan" in free
-    assert "free" not in paid.lower() and "paid" not in paid.lower()
-    assert paid.startswith("20 additional framework check(s) for C#/.NET, Flask")
+    free = source_analyzer.online_checks_note(counts, free_tier=True)
+    paid = source_analyzer.online_checks_note(counts, free_tier=False)
+    assert free == "20 more checks for C#/.NET, Flask run on narvy.io with a paid plan: https://narvy.io/pricing"
+    assert paid == "20 more checks for C#/.NET, Flask run when you scan this project on narvy.io"
+    assert source_analyzer.online_checks_note({"gin": 1}).startswith("1 more check for Gin runs on narvy.io")
 
 
 def test_csharp_limited_coverage_wording_by_tier():
-    paid = source_analyzer._LOW_COVERAGE_STACKS_PAID["csharp"]
+    paid = source_analyzer._LOW_COVERAGE_SUBSCRIBER["csharp"]
     assert "free" not in paid.lower() and "paid" not in paid.lower()
-    assert "free rule set" in source_analyzer._LOW_COVERAGE_STACKS["csharp"]
+    assert "with a paid plan: https://narvy.io/pricing" in source_analyzer._LOW_COVERAGE_STACKS["csharp"]
 
-
-# --------------------------------------------------------------- app_matched_by
 
 @pytest.mark.parametrize("matched_by,expected", [
     ("package_id", "App ID 7 (matched by package id)."),

@@ -1,4 +1,4 @@
-"""1.1.2: community rule precision fixes synced from the platform rule set."""
+"""Precision of the rule packs."""
 import json
 import os
 import subprocess

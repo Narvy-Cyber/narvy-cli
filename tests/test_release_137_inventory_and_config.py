@@ -1,7 +1,4 @@
-"""1.3.7: app inventory and configuration-file secret edge cases.
-
-Values are built at run time; no secret literal in this file.
-"""
+"""App inventory and configuration-file secret edge cases."""
 from __future__ import annotations
 
 import json
@@ -78,8 +75,6 @@ def inv(root):
     return [(os.path.relpath(d, root), k) for d, k, _l, _i in ai.app_inventory_ex(root)[0]]
 
 
-# --- Cordova owns platforms/ ---------------------------------------------------
-
 def test_cordova_app_with_generated_platforms_is_one_app(tmp_path):
     root = str(tmp_path)
     w(root, "package.json", json.dumps({"name": "hello", "dependencies": {"cordova-android": "^12", "cordova-ios": "^7"}}))
@@ -108,8 +103,6 @@ def test_capacitor_www_copy_and_flutter_build_copy_are_the_app_own(tmp_path):
     assert inv(fl) == [(".", "hybrid")]
 
 
-# --- ids classified on their last word ------------------------------------------
-
 def test_template_prefix_ids_are_two_apps(tmp_path):
     root = str(tmp_path)
     w(root, "settings.gradle", 'include ":app", ":other"\n')
@@ -130,11 +123,8 @@ def test_identity_judged_on_its_last_word(ident, aux):
 
 
 def test_test_host_app_named_so_is_still_aux():
-    # the name decides when the id's last word is not auxiliary but the name is
     assert ai.is_aux_app("StripeiOSTestHostApp", "") is True
 
-
-# --- legacy targets / build output depth / placement ------------------------------
 
 def test_a_project_yml_that_is_not_xcodegen_is_no_app(tmp_path):
     root = str(tmp_path)
@@ -170,8 +160,6 @@ def test_an_app_in_a_build_output_folder_never_takes_the_scanned_place(tmp_path)
     assert [os.path.relpath(d, root) for d, _k, _l in plan["chosen"]] == ["frontend"]
     assert [os.path.relpath(d, root) for d, _k, _l in plan["others"]] == ["plugins"]
 
-
-# --- configuration files ------------------------------------------------------------
 
 needs_engine = pytest.mark.skipif(not code_engine.is_available(), reason="engine not installed")
 
@@ -217,8 +205,6 @@ def test_a_engine_error_in_the_config_pass_is_a_degraded_scan(tmp_path, monkeypa
     code_engine._record_run("ok", timeout_s=60, file_count=1)
 
 
-# --- auxiliary only when the name AND the id say so ------------------------------
-
 def test_a_demo_suffixed_id_in_a_plainly_named_module_is_another_app(tmp_path):
     root = str(tmp_path)
     w(root, "settings.gradle", 'include ":app", ":rider"\n')
@@ -235,7 +221,6 @@ def test_a_demo_module_with_a_demo_id_stays_out(tmp_path):
     android_app(root, "app", "com.acme.shop")
     android_app(root, "rider-demo", "com.acme.rider.demo")
     plan = ai.one_app_plan(root, "android-source")
-    # one product app in the build: the build root is the app
     assert [os.path.relpath(d, root) for d, _k, _l in plan["chosen"]] == ["."]
     assert plan["others"] == []
 
@@ -248,8 +233,6 @@ def test_a_demo_module_with_a_demo_id_stays_out(tmp_path):
 def test_aux_needs_name_and_id(name, ident, aux):
     assert ai.is_aux_app(name, ident) is aux
 
-
-# --- web-scan bodies: at-rest masking + the CLI's forms -----------------------------
 
 @pytest.mark.parametrize("tmpl,cut", [
     ("password={v}", "password="),
@@ -270,8 +253,6 @@ def test_web_scan_body_values_are_masked_and_the_line_stays_readable(tmpl, cut):
     assert not any(v[i:i + 6] in blob for i in range(len(v) - 5))
     assert cut in fs[0]["response_raw"]
 
-
-# --- prefixed sample apps; the main app is the largest -------------------------------
 
 @pytest.mark.parametrize("name,aux", [
     ("SampleBrowser", True), ("DemoShop", True), ("ExampleApp", True), ("TestHost", True),

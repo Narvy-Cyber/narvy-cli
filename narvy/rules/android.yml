@@ -1,5 +1,4 @@
 # Android source rules, authored by Narvy.
-# WebView, crypto, storage, logging, SQL injection, secrets.
 
 rules:
   - id: android-ecb-mode
@@ -96,8 +95,10 @@ rules:
       cwe: CWE-940
       masvs: MSTG-PLATFORM-5
       category: webview
-    patterns:
+    pattern-either:
       - pattern: $SETTINGS.setAllowUniversalAccessFromFileURLs(true)
+      - pattern: $SETTINGS.allowUniversalAccessFromFileURLs = true
+      - pattern: allowUniversalAccessFromFileURLs = true
 
   - id: android-webview-addjavascriptinterface
     languages: [java, kotlin]
@@ -111,7 +112,6 @@ rules:
     patterns:
       - pattern: $WV.addJavascriptInterface($OBJ, $NAME)
 
-  # SQLi via string-concat into a SQL sink, split by sink (rawQuery -> HIGH, execSQL -> MEDIUM); pure-literal concats suppressed.
   - id: android-sql-injection-rawquery
     languages: [java, kotlin]
     severity: WARNING
@@ -159,7 +159,7 @@ rules:
                   - pattern-regex: (?s)^(?:\s|\+)*(?:"[^"]*"|[A-Za-z_][A-Za-z0-9_.]*\.[A-Z][A-Z0-9_]*|[A-Z][A-Z0-9_]*)(?:(?:\s|\+)+(?:"[^"]*"|[A-Za-z_][A-Za-z0-9_.]*\.[A-Z][A-Z0-9_]*|[A-Z][A-Z0-9_]*))*(?:\s|\+)*$
 
   - id: android-trust-all-certs
-    languages: [java, kotlin]
+    languages: [java]
     severity: ERROR
     message: "Custom TrustManager - verify checkServerTrusted() actually validates the chain. An empty/no-op body disables TLS certificate validation entirely (trivial MITM)."
     metadata:
@@ -176,7 +176,7 @@ rules:
           }
 
   - id: android-trust-all-hostname-verifier
-    languages: [java, kotlin]
+    languages: [java]
     severity: ERROR
     message: "HostnameVerifier that always returns true disables hostname validation - MITM-exploitable even with a valid cert."
     metadata:
@@ -190,6 +190,43 @@ rules:
             ...
             public boolean verify(...) { return true; }
             ...
+          }
+
+  - id: android-trust-all-certs-kotlin
+    languages: [kotlin]
+    severity: ERROR
+    message: "Custom TrustManager - verify checkServerTrusted() actually validates the chain. An empty/no-op body disables TLS certificate validation entirely (trivial MITM)."
+    metadata:
+      title: "Custom TrustManager: check that it validates the certificate chain"
+      cwe: CWE-295
+      masvs: MSTG-NETWORK-3
+      category: network
+    pattern-either:
+      - pattern: "fun checkServerTrusted(...) { }"
+      - pattern: "fun checkServerTrusted(...): Unit { }"
+      - pattern: "fun checkServerTrusted(...) = Unit"
+
+  - id: android-trust-all-hostname-verifier-kotlin
+    languages: [kotlin]
+    severity: ERROR
+    message: "HostnameVerifier that always returns true disables hostname validation - MITM-exploitable even with a valid cert."
+    metadata:
+      title: "HostnameVerifier always returns true"
+      cwe: CWE-297
+      masvs: MSTG-NETWORK-3
+      category: network
+    pattern-either:
+      - pattern: "HostnameVerifier { $H, $S -> true }"
+      - pattern: "$X.hostnameVerifier { $H, $S -> true }"
+      - pattern: "fun verify($H: $T, $S: SSLSession): Boolean = true"
+      - pattern: "fun verify($H: $T, $S: SSLSession?): Boolean = true"
+      - pattern: |
+          fun verify($H: $T, $S: SSLSession): Boolean {
+            return true
+          }
+      - pattern: |
+          fun verify($H: $T, $S: SSLSession?): Boolean {
+            return true
           }
 
   - id: android-cleartext-mixed-content
@@ -226,7 +263,6 @@ rules:
           patterns:
             - pattern-not-regex: '^"[^"]*"$'
 
-  # exec()/ProcessBuilder command built by string concatenation (pure-literal concats suppressed).
   - id: android-command-injection-runtime-exec
     languages: [java, kotlin]
     severity: ERROR
@@ -262,8 +298,6 @@ rules:
                 patterns:
                   - pattern-regex: (?s)^(?:\s|\+)*(?:"[^"]*"|[A-Za-z_][A-Za-z0-9_.]*\.[A-Z][A-Z0-9_]*|[A-Z][A-Z0-9_]*)(?:(?:\s|\+)+(?:"[^"]*"|[A-Za-z_][A-Za-z0-9_.]*\.[A-Z][A-Z0-9_]*|[A-Z][A-Z0-9_]*))*(?:\s|\+)*$
 
-  # exec/ProcessBuilder given an argument array or arg list with a non-literal element;
-  # fully-literal arrays/lists (every element a string literal) are left alone.
   - id: android-command-injection-array
     languages: [java, kotlin]
     severity: ERROR
@@ -294,7 +328,6 @@ rules:
           metavariable: $X
           regex: '^(?!"[^"]*"$)(?!new )(?!Arrays\.)(?!List\.)(?!Collections\.)(?!Set\.)(?!ImmutableList\.)(?!Lists\.)(?!R\.).+'
 
-  # Credential-named variable assigned a hardcoded literal (name-only vars and placeholders excluded); split java/kotlin for parse compatibility.
   - id: android-hardcoded-credential-java
     languages: [java]
     severity: ERROR
@@ -380,8 +413,6 @@ rules:
       - metavariable-regex:
           metavariable: $LIT
           regex: (?i).*(?:secret|pass|pwd|key|token|pin|auth|cred|admin)
-      # The keyword alone is a field-name check (input.equals("password")),
-      # not a secret.
       - metavariable-regex:
           metavariable: $LIT
           regex: (?i)^"(?!(?:pass(?:word|code|phrase)?|pwd|secret|key|token|pin|auth\w*|cred(?:ential)?|admin)s?")

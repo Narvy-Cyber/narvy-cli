@@ -1,10 +1,9 @@
-"""Detect an opt-in flag guarding a trust-all-certs handler so the finding can be downgraded."""
+"""Find an opt-in flag around a trust-all-certificates handler."""
 from __future__ import annotations
 
 import re
 from typing import Optional
 
-# Identifier substrings meaning the user opted in to relaxing cert validation.
 _OPT_IN_TRUST_TOKENS = (
     "allowuntrusted",
     "allowinvalidcert",
@@ -38,7 +37,6 @@ _FUNC_START_RE = re.compile(r"\b(func|init)\b")
 
 
 def _window_bounds(lines: list, finding_idx: int) -> tuple:
-    """Return (start, end) idx of the enclosing-function window, falling back to a fixed look-back."""
     start = max(0, finding_idx - _MAX_LOOKBACK_LINES)
     for i in range(finding_idx, start - 1, -1):
         if _FUNC_START_RE.search(lines[i]):
@@ -47,7 +45,6 @@ def _window_bounds(lines: list, finding_idx: int) -> tuple:
 
 
 def opt_in_trust_flag(content: str, line_no: int) -> Optional[str]:
-    """Return the opt-in trust flag guarding the trust-all finding at `line_no`, else None."""
     if not content or line_no < 1:
         return None
     lines = content.splitlines()

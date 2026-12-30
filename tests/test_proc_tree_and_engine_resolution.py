@@ -19,7 +19,6 @@ def _alive(pid):
         os.kill(pid, 0)
     except ProcessLookupError:
         return False
-    # A zombie reparented to init still answers kill(0); check its state.
     try:
         with open(f"/proc/{pid}/stat") as f:
             return f.read().split()[2] != "Z"
@@ -31,7 +30,6 @@ def _alive(pid):
 def test_timeout_kills_grandchild():
     with tempfile.TemporaryDirectory() as d:
         pidfile = os.path.join(d, "gc.pid")
-        # The child spawns a long-lived grandchild (like pyengine -> engine-core), then waits.
         script = (
             "import subprocess,sys,time;"
             "p=subprocess.Popen([sys.executable,'-c','import time;time.sleep(60)']);"
@@ -48,7 +46,6 @@ def test_timeout_kills_grandchild():
 
 @pytest.mark.skipif(not POSIX, reason="process groups are POSIX-only")
 def test_timeout_kills_worker_that_ignores_sigterm():
-    # Leader exits on SIGTERM, the worker ignores it (seen with engine-core).
     with tempfile.TemporaryDirectory() as d:
         pidfile = os.path.join(d, "gc.pid")
         worker = "import signal,time;signal.signal(signal.SIGTERM,signal.SIG_IGN);time.sleep(60)"

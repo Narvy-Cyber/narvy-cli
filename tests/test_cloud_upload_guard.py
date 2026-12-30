@@ -1,6 +1,4 @@
-"""The --upload guard checks the credentials the scan really used (AWS profile
-chain, Google ADC), Google key shapes and nested values; GCP checks that got
-no usable answer (429 / 404 / 5xx / network) are coverage gaps, never clean."""
+"""No credential used by the scan leaves with --upload."""
 
 import json
 import sys
@@ -21,8 +19,7 @@ PROFILE_TOKEN = "profile-session-token-canary-0123456789"
 
 @pytest.fixture
 def profile_only(monkeypatch, tmp_path):
-    """Credentials only in a named profile of a shared credentials file: no
-    credential env var at all."""
+    """Credentials only in a named profile of a shared credentials file: no credential env var at all."""
     for k in U.CREDENTIAL_ENV_VARS + ("AWS_PROFILE", "AWS_DEFAULT_PROFILE", "AWS_ENDPOINT_URL"):
         monkeypatch.delenv(k, raising=False)
     creds = tmp_path / "credentials"
@@ -83,7 +80,6 @@ def test_adc_token_and_refresh_token_are_refused(monkeypatch):
     monkeypatch.setattr(gcp_scan, "last_credentials", _AdcCreds())
     secrets = U.provider_secrets("gcp")
     assert _AdcCreds.token in secrets and _AdcCreds.refresh_token in secrets
-    # Strip the shape patterns' prefixes so the test proves the VALUE check.
     for leak in ("adc-access-token-canary-xxxxxxxxxxxxxxxx", "adc-refresh-token-canary-xxxxxxxxxxxxxxxx"):
         val = [s for s in secrets if leak in s][0]
         with pytest.raises(U.CredentialInPayload):
@@ -131,8 +127,6 @@ def test_secret_that_json_would_escape_is_still_found():
         U.build_body("aws", "1", [{"title": "t", "description": secret}], secrets=[secret])
 
 
-# ------------------------------------------------------------- GCP gaps
-
 class _Resp:
     def __init__(self, status):
         self.status_code = status
@@ -151,8 +145,6 @@ class _Creds:
 
 @pytest.mark.parametrize("status", [404, 400])
 def test_gcp_404_is_a_service_not_in_use_not_a_gap(status, monkeypatch):
-    """Decision 2026-11-03: a 404 means the API / service is not enabled or
-    the resource does not exist, i.e. not in use: nothing to assess."""
     pytest.importorskip("google.auth")
     from narvy.cloud import gcp_scan
     monkeypatch.setattr(gcp_scan.google.auth, "default", lambda scopes=None: (_Creds(), "demo"))

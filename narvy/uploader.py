@@ -6,7 +6,6 @@ import requests
 from narvy import __version__
 from narvy.useragent import with_ua
 
-# NARVY_URL overrides the default API endpoint.
 API_BASE = (os.environ.get("NARVY_URL") or "https://narvy.io").rstrip("/")
 
 
@@ -16,7 +15,7 @@ def server_host():
 
 
 def _network_error(exc):
-    """Return the (status, data) shape callers handle; status 0 never matches a real HTTP code."""
+    """Status 0 never matches a real HTTP code."""
     return 0, {
         "error": (
             f"could not reach the Narvy server at {API_BASE} ({exc}). "
@@ -45,7 +44,6 @@ def whoami(token):
 
 
 def upload_scan(apk_path, token, platform="android", analysis_type="sast", confirm_warning=False):
-    # confirm_warning proceeds past the API's 409 malware-triage warning.
     data = {"platform": platform, "type": analysis_type}
     if confirm_warning:
         data["confirm_warning"] = "true"
@@ -65,16 +63,8 @@ def upload_scan(apk_path, token, platform="android", analysis_type="sast", confi
 
 def ingest_results(token, app_name, platform, scan_mode, findings, version=None,
                    app=None, git_remote=None, git_branch=None, package_id=None,
-                   sca_coverage=None):
-    """POST this scan's findings to /api/v1/ingest (no binary leaves this machine).
-
-    The app is matched server-side on ``app`` (--app: name or app ID) if
-    given, else the git remote, else ``app_name`` with and without a GitHub
-    archive suffix. ``package_id`` (binary scans only: the APK manifest package
-    or the IPA CFBundleIdentifier) lets the server match an App with the same
-    package id. ``sca_coverage`` (complete|partial|degraded|none) goes in
-    ``summary``: the server closes dependency rows missing from this scan only
-    on 'complete'. Fields left None are not sent."""
+                   sca_coverage=None, on_type_mismatch=None):
+    """Sends the findings, never the app itself. Fields left None are not sent."""
     body = {
         "app_name": app_name,
         "platform": platform,
@@ -84,7 +74,7 @@ def ingest_results(token, app_name, platform, scan_mode, findings, version=None,
         "cli_version": __version__,
     }
     for key, val in (("app", app), ("git_remote", git_remote), ("git_branch", git_branch),
-                     ("package_id", package_id)):
+                     ("package_id", package_id), ("on_type_mismatch", on_type_mismatch)):
         if val:
             body[key] = val
     if sca_coverage:
@@ -102,7 +92,6 @@ def ingest_results(token, app_name, platform, scan_mode, findings, version=None,
 
 
 def ingest_body(token, body):
-    """POST a prepared ingest body (narvy.cloud.upload.build_body) to /api/v1/ingest."""
     if isinstance(body, dict) and "cli_version" not in body:
         body = dict(body, cli_version=__version__)
     try:
@@ -118,7 +107,6 @@ def ingest_body(token, body):
 
 
 def list_scans(token, limit=20, offset=0, status=None):
-    """List recent scans on the caller's account via GET /api/v1/scans."""
     params = {"limit": limit, "offset": offset}
     if status:
         params["status"] = status

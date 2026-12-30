@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import os
-import pytest
 import sys
 import tempfile
 
@@ -378,37 +377,6 @@ def _scan(maker):
         return source_analyzer.analyze_source(d)
 
 
-@pytest.mark.skipif(not source_analyzer.pro_rules_available(), reason="framework rule pack is premium, not shipped")
-def test_java_scan_fires_every_rule_family_the_pack_claims():
-    result = _scan(_make_spring_boot_app)
-    assert result["ok"] is True
-    assert "java" in result["stacks_detected"]
-    if not result["findings"]:
-        return  # engine unavailable; other tests cover the wiring
-    rule_ids = {f["rule_id"] for f in result["findings"]}
-    expected = {
-        "csrf-disabled",
-        "permit-all-requests",
-        "crossorigin-wildcard-annotation",
-        "corsconfiguration-wildcard-with-credentials",
-        "actuator-exposed-all",
-        "h2-console-enabled",
-        "jpa-createquery-concat",
-        "jpa-createquery-concat-var",
-        "handwritten-dollar-substitution",
-        "snakeyaml-unsafe-constructor",
-        "xstream-unrestricted-fromxml",
-        "jackson-enable-default-typing",
-        "tainted-request-url-host",
-        "hardcoded-signing-key",
-        "insecure-random",
-        "sensitive-cookie-flags-explicitly-false",
-        "hardcoded-fallback-secret",
-    }
-    missing = expected - rule_ids
-    assert not missing, f"pack did not fire on {sorted(missing)}; saw {sorted(rule_ids)}"
-
-
 def test_java_scan_does_not_fire_on_the_safe_counterparts():
     """Every vulnerable method in the fixture has a safe sibling."""
     result = _scan(_make_spring_boot_app)
@@ -417,31 +385,16 @@ def test_java_scan_does_not_fire_on_the_safe_counterparts():
     by_rule = {}
     for f in result["findings"]:
         by_rule.setdefault(f["rule_id"], []).append(f["line"])
-    # One hit each: the safe overload must not add a second.
     for rule in ("jpa-createquery-concat", "jpa-createquery-concat-var",
                  "snakeyaml-unsafe-constructor", "xstream-unrestricted-fromxml",
                  "tainted-request-url-host", "jackson-enable-default-typing"):
         hits = by_rule.get(rule, [])
         assert len(hits) <= 1, f"{rule} fired {len(hits)} times, expected at most 1: {hits}"
-    # insecure-random legitimately fires on two distinct vulnerable methods
-    # here (resetToken, jitter), neither of which has a safe sibling.
     random_hits = by_rule.get("insecure-random", [])
     assert not random_hits or len(set(random_hits)) == 2, random_hits
 
 
-@pytest.mark.skipif(not source_analyzer.pro_rules_available(), reason="framework rule pack is premium, not shipped")
-def test_mybatis_rule_ignores_generator_boilerplate():
-    """Only hand-written `${...}` fires, not MyBatis Generator output."""
-    result = _scan(_make_spring_boot_app)
-    if not result["findings"]:
-        return
-    xml_hits = [f for f in result["findings"]
-                if f["rule_id"] == "handwritten-dollar-substitution"]
-    assert len(xml_hits) == 1, [(f["file_path"], f["line"]) for f in xml_hits]
-    assert xml_hits[0]["line"] == 4, xml_hits[0]
-
-
-def test_kotlin_scan_fires_the_server_side_rules():
+def test_kotlin_scan_fires_the_backend_rules():
     result = _scan(_make_kotlin_backend)
     assert result["ok"] is True
     if not result["findings"]:
@@ -456,8 +409,6 @@ def test_kotlin_scan_fires_the_server_side_rules():
     }
     missing = expected - rule_ids
     assert not missing, f"Kotlin pack did not fire on {sorted(missing)}; saw {sorted(rule_ids)}"
-    # Both sink shapes must be caught: Exposed TransactionManager.exec and
-    # JDBC Connection.prepareStatement.
     sql_lines = {f["line"] for f in result["findings"] if f["rule_id"] == "raw-sql-string-template"}
     assert len(sql_lines) == 2, sql_lines
 
@@ -475,9 +426,6 @@ def test_kotlin_exposed_rule_does_not_claim_runtime_exec_is_sql():
     assert not (sql_lines & cmd_lines), (sql_lines, cmd_lines)
 
 
-# Exclusions live inside the vendored rule definitions (a pattern-not), not at
-# engine invocation time, so they are verified against the fixture directly.
-
 def test_cookie_replacement_fires_on_explicit_false_only():
     """Fires only on an explicit `false`."""
     result = _scan(_make_spring_boot_app)
@@ -485,16 +433,6 @@ def test_cookie_replacement_fires_on_explicit_false_only():
         return
     ids = [f["rule_id"] for f in result["findings"]]
     assert ids.count("sensitive-cookie-flags-explicitly-false") == 2, ids
-
-
-@pytest.mark.skipif(not source_analyzer.pro_rules_available(), reason="framework rule pack is premium, not shipped")
-def test_spring_security_jackson_helper_is_not_flagged():
-    """SecurityJackson2Modules default typing is allow-listed, not flagged."""
-    result = _scan(_make_spring_boot_app)
-    if not result["findings"]:
-        return
-    hits = [f for f in result["findings"] if f["rule_id"] == "jackson-enable-default-typing"]
-    assert len(hits) == 1, [(h["file_path"], h["line"]) for h in hits]
 
 
 def test_no_exclude_rule_flag_anymore():

@@ -1,4 +1,4 @@
-"""Local vulnerability database (1.3.0): download per ecosystem, local matching, no package name sent."""
+"""Local vulnerability database: download per ecosystem, local matching, no package name sent."""
 
 import hashlib
 import io
@@ -146,8 +146,6 @@ def dbdir(tmp_path, monkeypatch):
     vulndb_client.configure()
 
 
-# --- matching -------------------------------------------------------------------
-
 def test_local_matching_ranges_versions_withdrawn_and_pep503(tmp_path):
     _build(tmp_path, "npm", NPM_RECORDS)
     _build(tmp_path, "PyPI", PYPI_RECORDS)
@@ -198,8 +196,6 @@ def test_cli_scan_with_cache_opens_no_socket(tmp_path, dbdir, monkeypatch, capsy
     assert "GHSA-aaaa-0001" in json.dumps(data) or "CVE-2021-23337" in json.dumps(data)
 
 
-# --- offline --------------------------------------------------------------------
-
 def test_offline_without_cache_is_incomplete_and_never_calls_an_api(tmp_path, dbdir, monkeypatch):
     project = _npm_project(tmp_path, [("lodash", "4.17.20"), ("ms", "2.1.3")])
     guard = _NoSockets(monkeypatch)
@@ -234,8 +230,6 @@ def test_offline_and_vulndb_api_are_mutually_exclusive(monkeypatch, capsys):
     assert e.value.code != 0
     assert "not allowed with" in capsys.readouterr().err
 
-
-# --- download -------------------------------------------------------------------
 
 def test_download_sends_only_the_ecosystem_and_swaps_atomically(tmp_path):
     z = _zip_bytes(NPM_RECORDS)
@@ -306,8 +300,6 @@ def test_download_without_cache_failing_is_incomplete(tmp_path, dbdir):
     assert stats["vulnerability_db"]["last_error"] == "download_failed"
 
 
-# --- --vulndb-api ------------------------------------------------------------------
-
 def test_vulndb_api_flag_selects_the_network_client_and_warns(monkeypatch):
     buf = io.StringIO()
     from rich.console import Console
@@ -333,8 +325,6 @@ def test_local_client_has_no_network_session():
         c._session.post("https://vulndb.example.com/v1/query", json={})
 
 
-# --- 1.3.0 review: corrupt files, 7-day limit, case, lock, read-only, orphans, offline --
-
 GO_RECORDS = [
     _rec("GO-2020-0015", "Go", "golang.org/x/text", [{"introduced": "0"}, {"fixed": "0.3.3"}],
          aliases=["CVE-2020-14040"]),
@@ -344,7 +334,6 @@ GO_RECORDS = [
 
 
 def _go_tiny(tmp_path):
-    """The reviewer's go_tiny repro: one go.mod requiring golang.org/x/text v0.3.0."""
     d = tmp_path / "go_tiny"
     d.mkdir()
     (d / "go.mod").write_text("module example.com/tiny\n\ngo 1.20\n\nrequire golang.org/x/text v0.3.0\n")
@@ -353,9 +342,7 @@ def _go_tiny(tmp_path):
 
 
 def _corrupt_pages(path, keep_sidecar_valid):
-    """Overwrite the middle of the file with junk (meta page intact). With
-    keep_sidecar_valid the integrity record is rewritten to match, as if the
-    damage happened before it was computed: only the SQL reads can catch it."""
+    """Overwrite the middle of the file with junk (meta page intact)."""
     data = bytearray(path.read_bytes())
     mid = len(data) // 2
     data[4096:len(data) - 4096] = b"\xff" * (len(data) - 8192)
@@ -374,7 +361,6 @@ def _run_cli(monkeypatch, argv):
 
 
 def _big_go_records(n=400):
-    # Enough rows that the entities/vulns pages are past the first 4 KB.
     recs = list(GO_RECORDS)
     for i in range(n):
         recs.append(_rec("GO-2099-%04d" % i, "Go", "example.com/pkg%d" % i,
@@ -532,8 +518,6 @@ def test_ci_templates_cache_the_vulndb_database():
     assert gl["cache"]["paths"] == [".narvy-vulndb/"] and gl["cache"]["when"] == "always"
 
 
-# --- --offline never downloads a tool (decompiler, JRE) -------------------------------
-
 MAVEN_RECORDS = [_rec("GHSA-m-1", "Maven", "com.squareup.okhttp3:okhttp",
                       [{"introduced": "0"}, {"fixed": "4.9.2"}], aliases=["CVE-2021-0341"])]
 
@@ -578,7 +562,6 @@ def test_offline_apk_scan_never_downloads_a_tool(tmp_path, dbdir, monkeypatch, m
     assert summ["code_coverage"]["status"] == "not_run"
     assert "narvy doctor" in summ["code_coverage"]["note"]
     assert summ["structural_coverage"]["status"] == "not_run"
-    # The raw-APK passes still ran: the vulnerable okhttp is reported.
     assert [f for f in data["findings"] if f.get("engine") == "sca"]
     assert code == narvy_main.EXIT_FAIL_ON
 

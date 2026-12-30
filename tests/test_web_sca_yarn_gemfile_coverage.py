@@ -41,7 +41,6 @@ def test_yarn_lock_parsed():
         pairs = {(d.name, d.version) for d in deps}
         assert ("@babel/code-frame", "7.26.2") in pairs
         assert ("lodash", "4.17.21") in pairs
-        # yarn.lock is authoritative for the npm ecosystem.
         assert all(d.source == "yarn.lock" for d in deps if d.ecosystem == "npm")
 
 

@@ -1,14 +1,16 @@
-"""ELF hardening checks (NX, PIE, RELRO, canary, RPATH) for native libs in an APK/AAB."""
+"""Build-hardening checks (NX, PIE, RELRO, canary, RPATH) for native libraries."""
 from __future__ import annotations
 
 import logging
 import os
+import re
 import shutil
 import tempfile
 import zipfile
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Tuple
 
+from .dart_snapshot import elf_is_dart_snapshot
 from .stack_protector_evidence import has_instrumentable_stack_code
 
 logger = logging.getLogger(__name__)
@@ -17,13 +19,11 @@ from .externals import binparse
 BINPARSE_AVAILABLE = binparse is not None
 
 
-# Only one ABI is analyzed: per-ABI builds share the same hardening flags.
+# One ABI is enough: they share the same flags.
 _ARCH_PREFERENCE = ("arm64-v8a", "armeabi-v7a", "x86_64", "x86")
 
-# Zip-bomb guard on a single extracted .so.
 _MAX_SO_BYTES = 500 * 1024 * 1024
 
-# Lower-cased, matched against the .so basename only.
 _VENDOR_SO_EXACT = {
     "libc++_shared.so", "libc++abi.so", "libstlport_shared.so", "libgnustl_shared.so",
     "libssl.so", "libcrypto.so", "libsqlite3.so", "libsqlcipher.so",
@@ -31,8 +31,7 @@ _VENDOR_SO_EXACT = {
 }
 _VENDOR_SO_PREFIXES = (
     "libandroidx.",
-    # libflutter.so is the Flutter engine. libapp.so is NOT listed: it is the
-    # app's own Dart code compiled ahead of time (see _is_dart_aot_snapshot).
+    # libapp.so is left out: it is the app's own Dart code.
     "libflutter",
     "libhermes", "libjsc", "libreactnative", "libfb", "libyoga",
     "libil2cpp", "libmono", "libunity",
@@ -40,7 +39,6 @@ _VENDOR_SO_PREFIXES = (
     "libcronet", "libquic",
     "libdatadog", "libgojni",
 )
-# A .so whose JNI entry points all sit under these namespaces is bundled third-party code.
 _VENDOR_JNI_PACKAGE_PREFIXES = (
     "androidx.", "android.", "com.android.",
     "com.google.", "com.googlecode.",
@@ -51,24 +49,8 @@ _VENDOR_JNI_PACKAGE_PREFIXES = (
 )
 
 
-# Exported by every Dart AOT snapshot (Flutter libapp.so): the VM and isolate
-# snapshot data / instructions. Keyed on the format, never on an app name.
-_DART_SNAPSHOT_SYMBOLS = (
-    "_kDartVmSnapshotData", "_kDartVmSnapshotInstructions",
-    "_kDartIsolateSnapshotData", "_kDartIsolateSnapshotInstructions",
-)
-
-
-def _is_dart_aot_snapshot(symbol_names) -> bool:
-    """A Flutter Dart AOT snapshot: the app's own Dart code, written as an ELF
-    by the Dart compiler (no C code, no imported symbol, no relocation)."""
-    names = set(symbol_names or ())
-    return sum(1 for s in _DART_SNAPSHOT_SYMBOLS if s in names) >= 2
-
-
 def _jni_java_packages(symbol_names) -> List[str]:
-    """Java package prefixes of every `Java_<pkg>_<Class>_<method>` JNI export."""
-    # JNI mangling maps '.'->'_' and escapes '_' as '_1'; package recoverable as a prefix only.
+    # JNI maps '.' to '_' and '_' to '_1'.
     out: List[str] = []
     for name in symbol_names:
         if not name.startswith("Java_"):
@@ -96,16 +78,29 @@ class _SoFacts:
     zip_member: str
     is_vendor: bool
     has_nx: bool
-    # ET_DYN is the PIE equivalent for a .so; the binary parser's is_pie also requires PT_INTERP.
+    # The PIE equivalent for a .so.
     is_dyn: bool
     relro: str             # "full" | "partial" | "none"
     has_canary: bool
     rpath: Optional[str]
     runpath: Optional[str]
-    # None means no analysis available for this architecture, not "no".
+    # None = not analysed, not "no".
     instrumentable: Optional[bool] = None
-    # The app's Dart code compiled ahead of time (Flutter libapp.so).
     dart_aot: bool = False
+    rust: bool = False
+
+
+# The word "rust" alone proves nothing.
+_RUST_MARK_RE = re.compile(rb"/rustc/[0-9a-f]{40}/|rustc version \d+\.\d+")
+_RUST_SYMBOL_RE = re.compile(r"17h[0-9a-f]{16}E(?:\.|$)")
+
+
+def _is_rust_library(data: bytes, symbol_names, needed) -> bool:
+    if not _RUST_MARK_RE.search(data):
+        return False
+    if any("c++" in lib or "stlport" in lib for lib in needed):
+        return False
+    return not any(n.startswith("_Z") and not _RUST_SYMBOL_RE.search(n) for n in symbol_names)
 
 
 def _is_vendor_lib(basename: str, symbol_names=()) -> bool:
@@ -199,11 +194,20 @@ def _analyze_so(local_path: str, basename: str, zip_member: str) -> Optional[_So
         relro = _compute_relro(binary)
         has_canary = bool(binary.has_symbol("__stack_chk_fail"))
         symbol_names = [s.name for s in binary.dynamic_symbols]
-        dart_aot = _is_dart_aot_snapshot(symbol_names)
-        # Only pay for the .text decode when it can still change the finding.
+        dart_aot = False
+        if any(n.startswith("_kDart") for n in symbol_names):
+            with open(local_path, "rb") as fh:
+                dart_aot = elf_is_dart_snapshot(fh.read())
+        # Dart may write no PT_GNU_STACK: nothing asks for an executable stack.
+        if dart_aot and not any(seg.type == binparse.ELF.Segment.TYPE.GNU_STACK for seg in binary.segments):
+            has_nx = True
         instrumentable: Optional[bool] = None
         if not has_canary and not dart_aot:
             instrumentable = has_instrumentable_stack_code(binary)
+        rust = False
+        if instrumentable is not False and not has_canary and not dart_aot:
+            with open(local_path, "rb") as fh:
+                rust = _is_rust_library(fh.read(), symbol_names, [str(lib) for lib in binary.libraries])
         rpath = None
         runpath = None
         if binary.has(binparse.ELF.DynamicEntry.TAG.RPATH):
@@ -226,6 +230,7 @@ def _analyze_so(local_path: str, basename: str, zip_member: str) -> Optional[_So
         runpath=runpath,
         instrumentable=instrumentable,
         dart_aot=dart_aot,
+        rust=rust,
     )
 
 
@@ -247,18 +252,17 @@ def _mk_finding(facts: _SoFacts, rule_id: str, name: str, severity: str, cwe: st
         "engine": "native-hardening",
         "native_lib": {
             "basename": facts.basename,
-            "own_code": not facts.is_vendor,
+            "own_code": True if facts.dart_aot else False if facts.is_vendor else None,
             **({"dart_aot": True} if facts.dart_aot else {}),
+            **({"rust": True} if facts.rust else {}),
         },
     }
-    # Console display only; SARIF output keeps using `line`.
     if location_symbol:
         f["location_symbol"] = location_symbol
     return f
 
 
 def _canary_evidence_note(facts: _SoFacts) -> str:
-    """Explain why an absent stack-canary symbol is treated as a real finding."""
     if facts.instrumentable is True:
         return (
             "This library does contain code the protector would have instrumented "
@@ -285,11 +289,11 @@ def _facts_to_findings(facts: _SoFacts) -> List[Dict[str, Any]]:
         "This is the app's own Dart code, compiled ahead of time by Flutter (a Dart "
         "snapshot, not C/C++ built with the NDK)."
         if facts.dart_aot else
-        "This is one of the app's own native libraries (not a recognized bundled/"
-        "third-party SDK)."
+        "It is not one of the third-party libraries known by name: it can come from the "
+        "app's own code or from one of its dependencies."
     )
 
-    if not facts.has_nx and not facts.dart_aot:
+    if not facts.has_nx:
         out.append(_mk_finding(
             facts, "AND-BIN-001", tag + "Native Library Missing NX (Executable Stack)",
             severity="MEDIUM", cwe="CWE-119",
@@ -325,12 +329,7 @@ def _facts_to_findings(facts: _SoFacts) -> List[Dict[str, Any]]:
             location_symbol="ELF header (e_type != ET_DYN)",
         ))
 
-    # A Dart AOT snapshot is written by the Dart compiler, not linked by the
-    # app developer: it imports no symbol and has no relocation (no GOT for
-    # RELRO to protect), holds no C code (no stack canary to emit) and its
-    # PT_GNU_STACK is set by that compiler. NX, RELRO and canary are C/C++
-    # toolchain properties the developer cannot change: not checked on it.
-    # PIE and RPATH still apply. Every other .so keeps all five checks.
+    # RELRO and canaries do not apply to a Dart snapshot.
     if facts.relro != "full" and not facts.dart_aot:
         is_none = facts.relro == "none"
         label = "No RELRO" if is_none else "Partial RELRO (GOT Not Fully Read-Only)"
@@ -356,18 +355,25 @@ def _facts_to_findings(facts: _SoFacts) -> List[Dict[str, Any]]:
             location_symbol="PT_GNU_RELRO segment / DT_FLAGS(_1) BIND_NOW",
         ))
 
-    # Absent `__stack_chk_fail` only proves the protector was off if there was code to instrument.
+    # A missing canary proves something only if there was code to protect.
     if not facts.has_canary and facts.instrumentable is not False and not facts.dart_aot:
         out.append(_mk_finding(
             facts, "AND-BIN-004", tag + "Native Library Missing Stack Canary",
-            severity="MEDIUM", cwe="CWE-121",
+            severity="LOW" if facts.rust else "MEDIUM", cwe="CWE-121",
             description=(
+                f"{facts.basename} is a Rust library built without a stack protector (no "
+                f"`__stack_chk_fail` symbol). Rated Low: Rust checks array bounds by itself, so only its "
+                f"`unsafe` code and any C code linked into it are concerned. {scope_note}"
+            ) if facts.rust else (
                 f"{facts.basename} was not built with a stack protector (no "
                 f"`__stack_chk_fail` symbol) - a stack buffer overflow in this library's "
                 f"own code cannot be detected before a corrupted return address is used. "
                 f"{_canary_evidence_note(facts)}{scope_note}"
             ),
             recommendation=(
+                "Nothing to change for the Rust code: the stable Rust compiler has no option for it. If the "
+                "library also builds C code, compile that part with `-fstack-protector-strong`."
+            ) if facts.rust else (
                 "Rebuild with `-fstack-protector-strong` (or `-all`) - on by default in a "
                 "modern NDK, so this usually means a custom/legacy toolchain or an "
                 "explicit override."
@@ -406,7 +412,6 @@ def _facts_to_findings(facts: _SoFacts) -> List[Dict[str, Any]]:
     return out
 
 
-# Canonical rule catalog, SARIF "tool.driver.rules" style.
 _RULE_CATALOG: Dict[str, Dict[str, Any]] = {
     "AND-BIN-001": {
         "id": "AND-BIN-001", "name": "Native Library Missing NX (Executable Stack)",
@@ -456,11 +461,10 @@ _RULE_CATALOG: Dict[str, Dict[str, Any]] = {
 }
 
 
-
 RULE_COUNT = len(_RULE_CATALOG)
 
 def scan(apk_path: str) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], Dict[str, Any]]:
-    """Run the ELF hardening checks over an APK/AAB. Returns (findings, rule_defs, stats). Never raises."""
+    """(findings, rule_defs, stats). Never raises."""
     stats: Dict[str, Any] = {
         "binparse_available": BINPARSE_AVAILABLE,
         "arch_analyzed": None,

@@ -1,4 +1,3 @@
-# Python
 __pycache__/
 *.pyc
 *.pyo
@@ -9,10 +8,8 @@ ven/
 dist/
 build/
 
-# Fichiers de l'IDE
 .vscode/
 .idea/
 
-# Fichiers de sortie
 *.log
 *.sarif

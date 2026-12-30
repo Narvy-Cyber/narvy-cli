@@ -1,5 +1,4 @@
-# Narvy SAST for GitHub Actions. Written by `narvy init-ci --github`; edit freely.
-# Scans this repo, uploads SARIF to the Security tab, and fails the build on --fail-on.
+# Narvy SAST for GitHub Actions, from `narvy init-ci --github`. Edit freely.
 name: Narvy SAST
 
 on:
@@ -27,8 +26,6 @@ jobs:
           python -m pip install --upgrade pip
           pip install "narvy-cli==@NARVY_VERSION@"
 
-      # The dependency check downloads the vulnerability database (npm alone is about 220 MB).
-      # Kept in the Actions cache, one key per UTC day; the CLI refreshes a copy older than 24 h.
       - name: UTC day for the vulnerability database cache key
         id: vulndb_day
         run: echo "day=$(date -u +%Y-%m-%d)" >> "$GITHUB_OUTPUT"
@@ -41,16 +38,11 @@ jobs:
           restore-keys: narvy-vulndb-
 
       - name: Run Narvy scan
-        # SARIF is written before the --fail-on gate, so the Security tab fills even on a failing build.
-        # With a NARVY_TOKEN repository secret (narvy.io > Profile > API Credentials), --upload also
-        # sends the findings (never code) to your Narvy dashboard. Without it, the scan stays local.
-        # A Community account includes 3 uploads; the next --upload fails the build (exit 4, HTTP 403),
-        # so set NARVY_TOKEN on a paid account (Solo and up) for regular use.
-        # Secrets are not passed to pull requests from forks: those runs stay local.
-        # Existing project: commit a baseline so only NEW findings fail the build
-        # (narvy scan . -o json -f narvy-results.json && narvy baseline create narvy-results.json),
-        # then add `--baseline .narvy-baseline.json` below. Accepted findings go in .narvyignore
-        # (`rule_id path_glob reason`, one per line).
+        # To send the findings (never code) to your dashboard, set a NARVY_TOKEN secret
+        # (narvy.io > Profile > API Credentials). A Community account includes 3 uploads; the next one fails the build.
+        # To fail only on new findings, commit a baseline and add `--baseline .narvy-baseline.json` below:
+        #   narvy scan . -o json -f narvy-results.json && narvy baseline create narvy-results.json
+        # Accepted findings go in .narvyignore (`rule_id path_glob reason`, one per line).
         env:
           NARVY_TOKEN: ${{ secrets.NARVY_TOKEN }}
         run: |
@@ -61,14 +53,14 @@ jobs:
             ${NARVY_TOKEN:+--upload}
 
       - name: Save the vulnerability database cache
-        if: always()   # also when --fail-on failed the build
+        if: always()
         uses: actions/cache/save@v4
         with:
           path: ~/.cache/narvy/vulndb
           key: narvy-vulndb-${{ steps.vulndb_day.outputs.day }}
 
       - name: Upload SARIF to GitHub code scanning
-        if: always()   # upload even when the scan step failed the build via --fail-on
+        if: always()   # also when the scan failed the build
         uses: github/codeql-action/upload-sarif@v3
         with:
           sarif_file: narvy-results.sarif

@@ -1,8 +1,6 @@
-"""1.3.21: version, changelog, pre-commit pin, README sections."""
+"""Changelog, README sections."""
 import os
 import re
-
-from narvy import __version__
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -16,9 +14,7 @@ def _section():
     return _read("CHANGELOG.md").split("## [1.3.21]", 1)[1].split("\n## [", 1)[0]
 
 
-def test_version_is_1_3_21_everywhere():
-    assert __version__ == "1.3.21"
-    assert "rev: v1.3.21" in _read(".pre-commit-hooks.yaml")
+def test_1_3_21_is_in_the_changelog():
     changelog = _read("CHANGELOG.md")
     assert re.search(r"^## \[1\.3\.21\] - 2026-12-19$", changelog, re.M)
     assert changelog.index("## [1.3.21]") < changelog.index("## [1.3.20]")

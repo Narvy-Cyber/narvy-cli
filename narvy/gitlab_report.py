@@ -1,29 +1,4 @@
-"""SARIF 2.1.0 -> GitLab SAST security report (gl-sast-report.json).
-
-GitLab's merge request security widget, pipeline Security tab and
-vulnerability report ingest a job artifact declared under
-``artifacts:reports:sast`` that conforms to GitLab's security report schema
-(https://gitlab.com/gitlab-org/security-products/security-report-schemas,
-dist/sast-report-format.json). A SARIF file kept as a plain artifact is never
-read. GitLab 19.2+ (Ultimate) also has ``artifacts:reports:sarif``, but it
-drops every result without a physical location, which is most binary
-(APK / IPA) findings, and it fails the whole scan above 50 % dropped. This
-converter keeps every shown finding and works on every GitLab version that
-reads schema 15.x.
-
-Pure function, no dependency. The hosted Narvy service uses the same
-converter.
-
-Mapping:
-  severity     properties.severity (our label), else security-severity score
-               (rule or result), else SARIF level. A result we ship at level
-               "note" (hardening, to review) is capped at Low.
-  identifiers  primary = ruleId, then one "cwe" identifier per CWE.
-  location     physicalLocation uri / startLine / endLine. A result with no
-               location gets ``default_file`` (the scanned artifact); no line
-               gives start_line 1, no end line gives end_line = start_line.
-  suppressed   results (hidden by the default view) are not exported.
-"""
+"""Convert SARIF 2.1.0 to a GitLab SAST report (schema 15.x)."""
 import re
 import uuid
 from datetime import datetime, timezone
@@ -133,9 +108,7 @@ def _location(result: Dict[str, Any], default_file: Optional[str]) -> Dict[str, 
         loc["file"] = uri
     elif default_file:
         loc["file"] = default_file
-    # GitLab's location fingerprint combines file, start_line and end_line
-    # ("these attributes are mandatory", docs/development/integrations/
-    # secure.md). A finding with no line (manifest, binary) gets line 1.
+    # GitLab requires a line.
     loc.setdefault("start_line", 1)
     loc.setdefault("end_line", loc["start_line"])
     return loc
@@ -149,13 +122,16 @@ def _suppressed(result: Dict[str, Any]) -> bool:
 
 
 def _coverage_messages(run: Dict[str, Any]) -> List[Dict[str, str]]:
-    """A SARIF run whose structural coverage is not complete: one ``warn``
-    scan message for the status, one per coverage line."""
     props = run.get("properties") if isinstance(run.get("properties"), dict) else {}
     st = props.get("structuralCoverage") if isinstance(props.get("structuralCoverage"), dict) else {}
     status = st.get("status")
     if not status or status == "complete":
-        return []
+        left = props.get("notCovered")
+        notes = props.get("coverageNotes")
+        return ([{"level": "warn", "value": f"Incomplete scan, not covered: {'; '.join(map(str, left))}."[:4096]}]
+                if isinstance(left, list) and left else []) + [
+                    {"level": "info", "value": note[:4096]} for note in (notes if isinstance(notes, list) else ())
+                    if isinstance(note, str) and note.startswith("Incomplete dependency coverage")]
     out = [{"level": "warn", "value": f"Structural coverage: {status}."}]
     notes = props.get("coverageNotes")
     if not isinstance(notes, list) or not notes:
@@ -174,10 +150,6 @@ def sarif_to_gitlab_sast(sarif: Dict[str, Any], *, analyzer_id: str, analyzer_na
                          start_time: Optional[datetime] = None,
                          end_time: Optional[datetime] = None,
                          note_rule_ids: Iterable[str] = ()) -> Dict[str, Any]:
-    """GitLab SAST report (schema SCHEMA_VERSION) for a SARIF 2.1.0 log.
-
-    ``note_rule_ids``: rules that report scan coverage, not a vulnerability
-    (e.g. an encrypted binary); their results become scan messages."""
     vulns: List[Dict[str, Any]] = []
     messages: List[Dict[str, str]] = []
     note_ids = set(note_rule_ids or ())
@@ -205,14 +177,17 @@ def sarif_to_gitlab_sast(sarif: Dict[str, Any], *, analyzer_id: str, analyzer_na
                 if message:
                     messages.append({"level": "warn", "value": message[:4096]})
                 continue
-            # rule.name is the title when it reads as one (the CLI's); else an
-            # identifier, and shortDescription carries the title (the hosted service's).
             title = rule.get("name") if isinstance(rule.get("name"), str) else ""
             short = ((title.strip() if " " in title.strip() else "")
                      or _text(rule.get("shortDescription")) or title or message or rule_id)
+            props = result.get("properties") or {}
+            rprops = rule.get("properties") or {}
+            short = _text(props.get("title")).strip() or short
+            rule_fix = _text(rprops.get("recommendation")).strip()
+            solution = _text(props.get("recommendation")).strip() or rule_fix
             full = _text(rule.get("fullDescription"))
             description = message
-            if full and full != message:
+            if full and full != message and full.strip() != rule_fix:
                 description = f"{message}\n\n{full}" if message else full
 
             identifiers = [{
@@ -250,6 +225,8 @@ def sarif_to_gitlab_sast(sarif: Dict[str, Any], *, analyzer_id: str, analyzer_na
                 "identifiers": identifiers,
                 "location": location,
             }
+            if solution:
+                vuln["solution"] = solution[:7000]
             help_uri = rule.get("helpUri")
             if isinstance(help_uri, str) and help_uri.startswith(("http://", "https://")):
                 vuln["links"] = [{"url": help_uri}]
@@ -278,13 +255,11 @@ def sarif_to_gitlab_sast(sarif: Dict[str, Any], *, analyzer_id: str, analyzer_na
     return {"version": SCHEMA_VERSION, "scan": scan, "vulnerabilities": vulns}
 
 
-# Rules that report scan coverage, not a vulnerability.
 _COVERAGE_RULE_IDS = ("IOS-FAIRPLAY-ENCRYPTED",)
 
 
 def gitlab_sast_from_cli_sarif(sarif: Dict[str, Any], *, version: str, started: float,
                                ended: float, default_file: Optional[str] = None) -> Dict[str, Any]:
-    """GitLab SAST report for the SARIF `narvy scan` builds (``--output gitlab``)."""
     return sarif_to_gitlab_sast(
         sarif, analyzer_id="narvy", analyzer_name="Narvy", analyzer_version=version,
         vendor="Narvy", analyzer_url="https://narvy.io", default_file=default_file,

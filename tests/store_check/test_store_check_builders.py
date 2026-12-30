@@ -1,6 +1,4 @@
-"""The synthetic fixtures are only meaningful if they are valid binaries.
-These tests check them with independent tools when available (aapt, llvm-readelf,
-llvm-nm, llvm-objdump); they are skipped otherwise."""
+"""The synthetic fixtures are only meaningful if they are valid binaries."""
 import os
 import shutil
 import subprocess

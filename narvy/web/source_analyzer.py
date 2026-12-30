@@ -16,34 +16,10 @@ from narvy.proc import run_tree
 
 _HERE = os.path.dirname(__file__)
 _WEB_RULES_DIR = os.path.join(_HERE, "..", "rules", "web")
-_WEB_LOCAL_RULES_DIR = os.path.join(_WEB_RULES_DIR, "local")
 _REPO_ROOT = os.path.abspath(os.path.join(_HERE, "..", ".."))
 
 
-def _find_pro_rules_root() -> Optional[str]:
-    """Locate the optional extended rule tree via NARVY_PRO_RULES_DIR; None when unset."""
-    env_dir = os.environ.get("NARVY_PRO_RULES_DIR", "").strip()
-    if env_dir and os.path.isdir(os.path.join(env_dir, "web")):
-        return env_dir
-    return None
-
-
-_PRO_RULES_ROOT = _find_pro_rules_root()
-_PRO_WEB_RULES_DIR = (
-    os.path.join(_PRO_RULES_ROOT, "web") if _PRO_RULES_ROOT else ""
-)
-_PRO_WEB_LOCAL_RULES_DIR = (
-    os.path.join(_PRO_WEB_RULES_DIR, "local") if _PRO_RULES_ROOT else ""
-)
-
-
-def pro_rules_available() -> bool:
-    return bool(_PRO_WEB_RULES_DIR) and os.path.isdir(_PRO_WEB_RULES_DIR)
-
-
-# Framework packs not in the free rule set, with their check counts, so a scan
-# can say what it didn't run.
-PREMIUM_CHECKS: Dict[str, Tuple[str, int]] = {
+ONLINE_CHECKS: Dict[str, Tuple[str, int]] = {
     "django": ("Django / Django REST framework", 24),
     "flask": ("Flask", 10),
     "fastapi": ("FastAPI", 1),
@@ -73,8 +49,7 @@ _FRAMEWORK_MARKERS: Tuple[Tuple[str, Tuple[str, ...], "re.Pattern[str]"], ...] =
 _FRAMEWORK_SNIFF_BYTES = 256 * 1024
 
 
-def detect_premium_frameworks(source_dir: str, max_depth: int = 3) -> Dict[str, int]:
-    """Frameworks in the project with extra checks not in the free rule set, and how many."""
+def detect_online_checks(source_dir: str, max_depth: int = 3) -> Dict[str, int]:
     found: Set[str] = set()
     base_depth = source_dir.rstrip(os.sep).count(os.sep)
     for root, dirs, files in os.walk(source_dir):
@@ -101,34 +76,20 @@ def detect_premium_frameworks(source_dir: str, max_depth: int = 3) -> Dict[str, 
                             break
                 except OSError:
                     continue
-    if pro_rules_available():
-        return {}
-    return {k: PREMIUM_CHECKS[k][1] for k in sorted(found)}
+    return {k: ONLINE_CHECKS[k][1] for k in sorted(found)}
 
 
-def premium_checks_note(counts: Dict[str, int], free_tier: bool = True) -> Optional[str]:
-    """What the scan did not run. "free rule set" / "paid plan" only for a
-    user on the free tier (or not logged in): a paying user is told where
-    those checks run instead (they are not in the CLI either way)."""
+def online_checks_note(counts: Dict[str, int], free_tier: bool = True) -> Optional[str]:
     if not counts:
         return None
     total = sum(counts.values())
-    names = ", ".join(PREMIUM_CHECKS[k][0] for k in counts)
-    if not free_tier:
-        return (
-            f"{total} additional framework check(s) for {names} are not in the CLI "
-            "rule set; they run when this project is scanned on narvy.io "
-            "(server-side source scan)."
-        )
-    return (
-        f"{total} additional framework check(s) for {names} are not in the free "
-        "rule set; they run when this project is scanned on a Narvy paid plan "
-        "(https://narvy.io/pricing)."
-    )
+    names = ", ".join(ONLINE_CHECKS[k][0] for k in counts)
+    what = f"{total} more check for {names} runs" if total == 1 else f"{total} more checks for {names} run"
+    if free_tier:
+        return f"{what} on narvy.io with a paid plan: https://narvy.io/pricing"
+    return f"{what} when you scan this project on narvy.io"
 
 
-# C#/.NET gets secrets + NuGet dependency checks in the free rule set; its code
-# rules are premium, so the label says so.
 SUPPORTED_LANGUAGES_LABEL = (
     "JavaScript/TypeScript, Python, PHP, Go, Ruby, Rust, Java/Kotlin, "
     "C#/.NET (secrets and dependencies)"
@@ -137,7 +98,6 @@ SUPPORTED_LANGUAGES_LABEL = (
 _ALWAYS_ON_PACKS = ["secrets", "secrets_supplement"]
 
 WEB_PACK_MAP: Dict[str, List[str]] = {
-    # javascript.yml is tagged for both languages, so one pack covers both labels.
     "javascript": ["javascript"] + _ALWAYS_ON_PACKS,
     "typescript": ["javascript"] + _ALWAYS_ON_PACKS,
     "python": ["python"] + _ALWAYS_ON_PACKS,
@@ -146,66 +106,37 @@ WEB_PACK_MAP: Dict[str, List[str]] = {
     "ruby": ["ruby"] + _ALWAYS_ON_PACKS,
     "rust": ["rust"] + _ALWAYS_ON_PACKS,
     "java": ["java", "kotlin"] + _ALWAYS_ON_PACKS,
-    # C# has no <name>.yml; its code rules are premium (see PREMIUM_CHECKS).
     "csharp": list(_ALWAYS_ON_PACKS),
 }
 
 _LOW_COVERAGE_STACKS: Dict[str, str] = {
     "rust": (
         "Rust rule coverage is the thinnest of the supported stacks "
-        "(12 rules): command injection, MD5/SHA-1, sqlx/diesel/rusqlite/"
-        "postgres raw SQL, bincode deserialization, and axum/actix "
-        "extractor-to-sink taint for path traversal and process spawning. "
-        "TLS-verification-bypass and Trojan-Source bidi-character checks "
-        "are NOT in the current pack. Memory safety (use-after-free, "
-        "aliasing bugs in "
-        "`unsafe`) is NOT covered by any static pattern here and needs "
-        "Miri or a manual review; dependency CVEs come from this CLI's "
-        "own SCA pass, not from these rules."
-    ),
-    "csharp": (
-        "C#/.NET: the free rule set covers hardcoded secrets and NuGet "
-        "dependency CVEs only. The C# code rules (SQL injection, command "
-        "injection, path traversal, XXE, unsafe deserialization, weak "
-        "crypto, web.config checks) run on Narvy paid plans."
-    ),
-}
-
-# The same notes for a user who is NOT on the free tier: no "free rule set" /
-# "paid plans" wording to someone who pays.
-_LOW_COVERAGE_STACKS_PAID: Dict[str, str] = {
-    "csharp": (
-        "C#/.NET: the CLI rule set covers hardcoded secrets and NuGet "
-        "dependency CVEs only. The C# code rules (SQL injection, command "
-        "injection, path traversal, XXE, unsafe deserialization, weak "
-        "crypto, web.config checks) run when this project is scanned on "
-        "narvy.io (server-side source scan)."
-    ),
-}
-
-if not pro_rules_available():
-    _LOW_COVERAGE_STACKS["rust"] = (
-        "Rust rule coverage is the thinnest of the supported stacks "
         "(7 rules): command injection, MD5/SHA-1 as a password hash, sqlx "
         "raw SQL, and bincode deserialization. Memory safety "
         "(use-after-free, aliasing bugs in `unsafe`) is NOT covered by any "
         "static pattern here and needs Miri or a manual review; dependency "
         "CVEs come from this CLI's own SCA pass, not from these rules."
-    )
-
-_LOCAL_PACK_DIRS: Dict[str, Tuple[str, ...]] = {
-    "javascript": ("typescript_narvy",),
-    "typescript": ("typescript_narvy",),
-    "php": (),
-    "python": (),
-    "go": (),
-    "java": ("java_narvy",),
-    "ruby": (),
-    "rust": ("rust_narvy",),
-    "csharp": ("csharp_narvy",),
+    ),
+    "csharp": (
+        "C#/.NET: this scan covers hardcoded secrets and NuGet dependency "
+        "CVEs only. The C# code checks (SQL injection, command injection, "
+        "path traversal, XXE, unsafe deserialization, weak crypto, "
+        "web.config) run on narvy.io with a paid plan: https://narvy.io/pricing"
+    ),
 }
 
-# Recognized stacks with no dedicated rule pack (zero engine configs).
+_LOW_COVERAGE_LABELS = {"rust": "Rust", "csharp": "C#"}
+
+_LOW_COVERAGE_SUBSCRIBER: Dict[str, str] = {
+    "csharp": (
+        "C#/.NET: this scan covers hardcoded secrets and NuGet dependency "
+        "CVEs only. The C# code checks (SQL injection, command injection, "
+        "path traversal, XXE, unsafe deserialization, weak crypto, "
+        "web.config) run when you scan this project on narvy.io."
+    ),
+}
+
 _UNPORTED_STACK_LABELS = {
     "dotnet": "C#/.NET backend (*.csproj / *.sln)",
 }
@@ -230,18 +161,12 @@ _VENDOR_DIR_NAMES = frozenset({
     "coverage", ".pytest_cache", "egg-info",
 })
 
-# Content-agnostic build-artifact basename globs. Minified/bundled output is
-# machine-generated regardless of location, so these are excluded anywhere.
 _BUILD_ARTIFACT_FILE_GLOBS = (
     "*.min.js", "*-min.js", "*.bundle.js", "*-bundle.js", "*.pack.js",
-    # React Native / Expo output: the JS bundle shipped in the native shells
-    # (android/app/src/main/assets/index.android.bundle, ios/main.jsbundle)
-    # and its Hermes bytecode. Generated from the app code and node_modules.
     "*.jsbundle", "*.android.bundle", "*.ios.bundle", "*.hbc",
 )
 
-# Vendored JS library names. Only excluded under a served-asset root, since
-# src/vue.js may well be app code.
+# Only excluded under a served folder: src/vue.js may be app code.
 _VENDOR_LIB_FILE_GLOBS = (
     "jquery.js", "jquery-*.js", "jquery.*.js",
     "vue.js", "vue.common*.js", "vue.runtime*.js", "vue.esm*.js",
@@ -261,11 +186,8 @@ _VENDOR_LIB_FILE_GLOBS = (
     "fabric.js", "Sortable.js", "clipboard.js",
 )
 
-# Vendored lib dir names, also only excluded under a served-asset root.
 _VENDOR_LIB_DIR_NAMES = ("tinymce", "select2", "leaflet", "pdfjs", "codemirror")
 
-# Roots under which vendored/served third-party assets live. The lib-name globs
-# and lib dir-names above only suppress matches nested under one of these.
 _SERVED_ASSET_ROOT_DIRS = frozenset({
     "static", "assets", "public", "vendor", "node_modules",
     "wp-includes", "dist", "build",
@@ -277,7 +199,7 @@ _LANG_EXTS: Dict[str, Tuple[str, ...]] = {
     "python": (".py",),
     "php": (".php",),
     "go": (".go",),
-    # Template extensions (.erb, .cshtml, .razor, .jsp) excluded: the engine has no analyzer for them.
+    # The engine cannot read .erb, .cshtml, .razor and .jsp.
     "ruby": (".rb", ".rake", ".gemspec"),
     "rust": (".rs",),
     "java": (".java", ".kt", ".kts"),
@@ -291,23 +213,20 @@ _DENSITY_THRESHOLD = {
     "csharp": 5,
 }
 
-# Excluded from density counting so stray served assets do not promote an extra rule pack.
 _SERVED_ASSET_DIR_NAMES = frozenset({"public", "static", "assets", "templates", "downloads"})
 
 _MAX_DETECT_DEPTH = 8
 
-# Kept intentionally shallow so a deeply-vendored package.json can't promote Node.
+# Shallow, so that a vendored package.json does not count.
 _NODE_APP_MAX_DEPTH = 2
 
-# Go toolchain generated-code header convention (protoc-gen-go, codegen, mockgen, stringer).
 _GENERATED_CODE_HEADER_RE = re.compile(
     r"^\s*(?://|#)\s*Code generated .* DO NOT EDIT\.\s*$", re.MULTILINE
 )
 _GENERATED_HEADER_SCAN_BYTES = 2000
 
 
-# Rule ids that flag the SAME bug (hardcoded secret into a JWT sign/verify call);
-# multiple hits on one (file,line) are one finding double-counted.
+# Rules that report the same JWT secret.
 _JWT_ALIAS_RULE_IDS = frozenset({
     "js-jsonwebtoken-hardcoded-secret",
     "hardcoded-jwt-sign-secret",
@@ -315,7 +234,6 @@ _JWT_ALIAS_RULE_IDS = frozenset({
 
 _SEVERITY_RANK = {"CRITICAL": 5, "HIGH": 4, "MEDIUM": 3, "LOW": 2, "INFO": 1}
 
-# Markers of the hardcoded-secret family, the only category down-weighted in test paths.
 _SECRET_RULE_MARKERS = (
     "secret", "hardcoded", "api-key", "apikey", "api_key",
     "token", "credential", "password", "private-key", "privatekey",
@@ -323,7 +241,6 @@ _SECRET_RULE_MARKERS = (
     "entropy", "github", "gitlab",
 )
 
-# Path fragments and filename patterns that mark test / fixture / mock code.
 _TEST_PATH_DIR_FRAGMENTS = (
     "/test/", "/tests/", "/__tests__/", "/spec/", "/specs/",
     "/mocks/", "/__mocks__/", "/fixtures/", "/fixture/", "/testdata/",
@@ -346,8 +263,6 @@ def _is_secret_finding(finding: Dict[str, Any]) -> bool:
 
 
 def _is_test_path(rel_path: str) -> bool:
-    # Without the app's own package folders below a production source root
-    # (src/main/java/com/acme/test/ is a package; narvy/production_source).
     if production_source.source_set_of(rel_path) in ("test", "hidden"):
         return True
     p = "/" + production_source.scope_view(rel_path).replace("\\", "/").lstrip("/")
@@ -358,9 +273,7 @@ def _is_test_path(rel_path: str) -> bool:
 
 
 def _collapse_jwt_aliases(findings: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """Drop the lower-severity alias when >1 JWT-secret rule hits one (file,line)."""
     global LAST_RUN_JWT_DUPLICATES_DROPPED
-    # Index of alias-rule findings per (file,line).
     by_loc: Dict[Tuple[str, int], List[int]] = {}
     for idx, f in enumerate(findings):
         if f.get("rule_id") in _JWT_ALIAS_RULE_IDS:
@@ -370,7 +283,6 @@ def _collapse_jwt_aliases(findings: List[Dict[str, Any]]) -> List[Dict[str, Any]
     for _loc, idxs in by_loc.items():
         if len(idxs) < 2:
             continue
-        # Keep the highest-severity finding; drop the rest of the alias group.
         keep = max(idxs, key=lambda i: _SEVERITY_RANK.get(findings[i].get("severity"), 0))
         for i in idxs:
             if i != keep:
@@ -380,7 +292,7 @@ def _collapse_jwt_aliases(findings: List[Dict[str, Any]]) -> List[Dict[str, Any]
 
 
 def _downweight_test_secrets(findings: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """Downgrade (never drop) hardcoded-secret findings in test/fixture paths to LOW and tag them."""
+    """Lowers hardcoded secrets of test files to LOW, never drops them."""
     global LAST_RUN_TEST_SECRETS_DOWNWEIGHTED
     n = 0
     for f in findings:
@@ -407,7 +319,6 @@ LAST_RUN_TEST_FINDINGS_DOWNWEIGHTED = 0
 
 
 def _downweight_test_findings(findings: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """Lower CRITICAL/HIGH/MEDIUM findings in test or fixture paths to LOW."""
     global LAST_RUN_TEST_FINDINGS_DOWNWEIGHTED
     note = (
         " [Narvy: this hit is in a test/fixture path, where such code is usually a "
@@ -431,7 +342,6 @@ def _should_prune_dir(name: str) -> bool:
 
 
 def _find_marker(source_dir: str, filenames: Tuple[str, ...], max_depth: int = 1) -> bool:
-    """True if any of `filenames` exists up to `max_depth` levels deep."""
     base_depth = source_dir.rstrip(os.sep).count(os.sep)
     for root, dirs, files in os.walk(source_dir):
         depth = root.rstrip(os.sep).count(os.sep) - base_depth
@@ -457,15 +367,13 @@ def _find_marker_suffix(source_dir: str, suffixes: Tuple[str, ...], max_depth: i
     return False
 
 
-# Sphinx documentation trees carry doc-build .py (conf.py, a custom Pygments
-# lexer, the theme) that must not promote a Python rule pack for a non-Python app.
+# A Sphinx folder holds .py files that do not make a Python project.
 _DOC_ROOT_NAME_RE = re.compile(
     r"^(?:docs?|documentation|user[_-]?guide.*|manual|website|site)$", re.IGNORECASE
 )
 
 
 def _sphinx_doc_roots(source_dir: str) -> Set[str]:
-    """Directories to skip for STACK DETECTION only: subtrees that are Sphinx doc builds."""
     roots: Set[str] = set()
     for cur, dirs, files in os.walk(source_dir):
         dirs[:] = [d for d in dirs if not _should_prune_dir(d)]
@@ -478,8 +386,7 @@ def _sphinx_doc_roots(source_dir: str) -> Set[str]:
             continue
         if "sphinx" not in head.lower():
             continue
-        # Only exclude a subtree rooted at a doc-NAMED directory, never the scan
-        # root itself, so a real Python project is never blanked out.
+        # Never the scan root itself.
         root = None
         node = cur
         while node and node.startswith(source_dir) and node != source_dir:
@@ -506,7 +413,6 @@ def _count_density(source_dir: str, exts: Tuple[str, ...]) -> int:
 
 
 def _has_real_node_app(source_dir: str, max_depth: int = _NODE_APP_MAX_DEPTH) -> bool:
-    """package.json within `max_depth` levels carrying a real dependency key."""
     candidates: List[str] = []
     base_depth = source_dir.rstrip(os.sep).count(os.sep)
     for root, dirs, files in os.walk(source_dir):
@@ -533,12 +439,11 @@ def _has_real_node_app(source_dir: str, max_depth: int = _NODE_APP_MAX_DEPTH) ->
 
 
 def _has_source(source_dir: str, lang: str) -> bool:
-    """True if the tree has at least one real source file of `lang` (no manifest needed)."""
     return _count_density(source_dir, _LANG_EXTS[lang]) >= 1
 
 
 def detect_web_stacks(source_dir: str) -> Tuple[Set[str], Set[str]]:
-    """Returns (ported_stacks, unported_stacks); either may be empty."""
+    """(stacks with rules, stacks without)."""
     ported: Set[str] = set()
     unported: Set[str] = set()
 
@@ -559,7 +464,6 @@ def detect_web_stacks(source_dir: str) -> Tuple[Set[str], Set[str]]:
         or _has_source(source_dir, "javascript")
         or _has_source(source_dir, "typescript")
     ):
-        # Both labels resolve to the same pack; this only sets the label in notes.
         if _count_density(source_dir, _LANG_EXTS["typescript"]) > 0:
             ported.add("typescript")
         else:
@@ -584,7 +488,6 @@ def detect_web_stacks(source_dir: str) -> Tuple[Set[str], Set[str]]:
     ):
         ported.add("rust")
 
-    # Android projects are already excluded upstream, so a Gradle/Maven project here is JVM backend/library.
     if (
         _find_marker(source_dir, ("pom.xml", "build.gradle", "build.gradle.kts",
                                   "settings.gradle", "settings.gradle.kts"), max_depth=2)
@@ -592,7 +495,6 @@ def detect_web_stacks(source_dir: str) -> Tuple[Set[str], Set[str]]:
     ):
         ported.add("java")
 
-    # Depth 3: a .NET project file is typically src/<Project>/<Project>.csproj, not the root.
     if (
         _find_marker_suffix(source_dir, (".csproj", ".fsproj", ".vbproj", ".sln", ".slnx"), max_depth=3)
         or _find_marker(source_dir, ("packages.config", "Directory.Packages.props"), max_depth=3)
@@ -608,26 +510,7 @@ def _pack_path(pack_name: str) -> Optional[str]:
     return p if os.path.isfile(p) else None
 
 
-def _pro_pack_path(pack_name: str) -> Optional[str]:
-    if not _PRO_WEB_RULES_DIR:
-        return None
-    p = os.path.join(_PRO_WEB_RULES_DIR, f"{pack_name}_pro.yml")
-    return p if os.path.isfile(p) else None
-
-
-def _local_pack_path(local_dir_name: str) -> Optional[str]:
-    """Base tree wins over the extended tree when both carry the name."""
-    for parent in (_WEB_LOCAL_RULES_DIR, _PRO_WEB_LOCAL_RULES_DIR):
-        if not parent:
-            continue
-        p = os.path.join(parent, local_dir_name)
-        if os.path.isdir(p):
-            return p
-    return None
-
-
 def _resolve_configs(ported_stacks: Set[str]) -> List[str]:
-    """--config paths for the detected stacks: language packs then local packs."""
     wanted: List[str] = []
     seen: Set[str] = set()
     for stack in sorted(ported_stacks):
@@ -636,26 +519,7 @@ def _resolve_configs(ported_stacks: Set[str]) -> List[str]:
                 wanted.append(pack)
                 seen.add(pack)
 
-    configs: List[str] = []
-    for pack in wanted:
-        path = _pack_path(pack)
-        if path:
-            configs.append(path)
-        pro_path = _pro_pack_path(pack)
-        if pro_path:
-            configs.append(pro_path)
-
-    local_dirs_added: Set[str] = set()
-    for stack in sorted(ported_stacks):
-        for local_dir_name in _LOCAL_PACK_DIRS.get(stack, ()):
-            if local_dir_name in local_dirs_added:
-                continue
-            local_path = _local_pack_path(local_dir_name)
-            if local_path:
-                configs.append(local_path)
-                local_dirs_added.add(local_dir_name)
-
-    return configs
+    return [path for path in map(_pack_path, wanted) if path]
 
 
 def _load_rule_defs_from_yml(path: str) -> List[Dict[str, Any]]:
@@ -685,17 +549,11 @@ def _load_rule_defs_from_yml(path: str) -> List[Dict[str, Any]]:
 def _load_all_rule_defs(configs: List[str]) -> List[Dict[str, Any]]:
     defs: List[Dict[str, Any]] = []
     for cfg in configs:
-        if os.path.isdir(cfg):
-            for fname in sorted(os.listdir(cfg)):
-                if fname.endswith((".yml", ".yaml")):
-                    defs.extend(_load_rule_defs_from_yml(os.path.join(cfg, fname)))
-        else:
-            defs.extend(_load_rule_defs_from_yml(cfg))
+        defs.extend(_load_rule_defs_from_yml(cfg))
     return defs
 
 
 def _rule_def_from_finding(finding: Dict[str, Any]) -> Dict[str, Any]:
-    """Fallback rule def for a rule that fired but was not in any loaded pack."""
     return {
         "id": finding["rule_id"],
         "name": finding["name"],
@@ -719,8 +577,6 @@ def _is_generated_file(abs_path: str, _cache: Dict[str, bool] = {}) -> bool:
 
 
 LAST_RUN_SKIPPED_GENERATED = 0
-# Minified JavaScript files whose findings were not reported (path relative to
-# the scan root), for the coverage note.
 LAST_RUN_MINIFIED_FILES: Set[str] = set()
 
 _JS_LIKE_EXTS = (".js", ".mjs", ".cjs", ".jsx")
@@ -728,7 +584,6 @@ _MINIFIED_READ_BYTES = 4 * 1024 * 1024
 
 
 def _is_secret_rule(r: Dict[str, Any]) -> bool:
-    """An engine result of a secret rule (secrets packs, hard-coded secret class)."""
     if ".secrets." in "." + str(r.get("check_id", "")):
         return True
     meta = (r.get("extra") or {}).get("metadata") or {}
@@ -741,11 +596,7 @@ _MINIFIED_MEDIAN_MIN_BYTES = 10 * 1024
 
 
 def _is_minified_js(abs_path: str, _cache: Dict[str, bool] = {}) -> bool:
-    """A JavaScript file is minified (bundler output) when most of its lines
-    are 2000+ characters, or when it has at least 5 lines and 10 KB and its
-    median line is over 200 characters. One long data line (an embedded logo)
-    in a hand-written file, or a short hand-written file with one long line
-    (a config object), does not count."""
+    """Most lines over 2000 characters, or a median line over 200."""
     if not abs_path.lower().endswith(_JS_LIKE_EXTS):
         return False
     if abs_path in _cache:
@@ -770,7 +621,6 @@ LAST_RUN_DUPLICATES_DROPPED = 0
 
 
 def _scoped_vendor_lib_excludes(source_dir: str) -> List[str]:
-    """Vendored lib paths, but only under a served-asset root like static/ or public/."""
     import fnmatch
     excludes: List[str] = []
     for dirpath, dirnames, filenames in os.walk(source_dir):
@@ -781,7 +631,6 @@ def _scoped_vendor_lib_excludes(source_dir: str) -> List[str]:
             hit = [d for d in dirnames if d in _VENDOR_LIB_DIR_NAMES]
             for d in hit:
                 excludes.append(os.path.join(rel_dir, d) if rel_dir != "." else d)
-            # Prune excluded lib dirs so we don't also enumerate their files.
             dirnames[:] = [d for d in dirnames if d not in hit]
         if not under_served:
             continue
@@ -795,7 +644,6 @@ def _scoped_vendor_lib_excludes(source_dir: str) -> List[str]:
 def _parse_engine_data(data: Dict[str, Any], source_dir: str,
                         seen_coords: Set[Tuple[str, str, int, int]],
                         seen_keys: Set[Tuple[str, str, int]]) -> Tuple[List[Dict[str, Any]], int, int]:
-    """Turn engine JSON into finding dicts, deduping against the shared seen sets."""
     findings: List[Dict[str, Any]] = []
     skipped_generated = 0
     duplicates_dropped = 0
@@ -814,9 +662,7 @@ def _parse_engine_data(data: Dict[str, Any], source_dir: str,
             skipped_generated += 1
             continue
         rel_path = os.path.relpath(abs_path, source_dir)
-        # A secret is reported wherever it sits: a key in a bundle shipped to
-        # browsers is exposed too. Only code-pattern findings of minified files
-        # belong to the sources the bundle was built from.
+        # A secret in a minified file is still exposed.
         if not _is_secret_rule(r) and _is_minified_js(abs_path):
             LAST_RUN_MINIFIED_FILES.add(rel_path)
             continue
@@ -853,13 +699,7 @@ def _parse_engine_data(data: Dict[str, Any], source_dir: str,
 
 
 def _apply_view_hint(finding: Dict[str, Any], meta: Dict[str, Any], abs_path: str) -> None:
-    """Honour a rule's informational hint: lower to LOW and say why.
-
-    `default_view: hidden` marks a rule whose hits are informational (a
-    wildcard CORS header without credentials, a server bound to 0.0.0.0).
-    `hidden_if_file_matches` lowers a hit when the same file shows the
-    mitigating context (a plaintext listener in a file that also sets up TLS).
-    """
+    """Lowers a hit that its rule marks as informational."""
     if not isinstance(meta, dict):
         return
     if str(meta.get("default_view", "")).lower() == "hidden":
@@ -876,20 +716,16 @@ def _apply_view_hint(finding: Dict[str, Any], meta: Dict[str, Any], abs_path: st
         return
     finding["severity"] = "LOW"
     details = finding.setdefault("details", {})
-    # Rule packs shared with the hosted service may word the reason for its
-    # dashboard ("shown under show all"); the CLI prints every finding.
     reason = re.sub(r"\s*(?:Informational,\s+s|S)hown\s+under\s+show\s+all\.?", "", str(reason or "")).strip()
     note = f" [Narvy: informational - {reason or 'shown for completeness'}]"
     if isinstance(details, dict):
         details["description"] = (details.get("description") or "") + note
 
 
-# Cap on explicit test-path targets handed to the secret pass, to bound runtime.
 _TEST_SECRET_PASS_MAX_FILES = 3000
 
 
 def _collect_test_dir_files(source_dir: str) -> List[str]:
-    """Scannable files under test/ dirs, which the engine ignores by default."""
     scannable: Tuple[str, ...] = tuple(
         ext for exts in _LANG_EXTS.values() for ext in exts
     )
@@ -911,7 +747,7 @@ def _collect_test_dir_files(source_dir: str) -> List[str]:
 def _run_test_path_secret_pass(source_dir: str, configs: List[str], timeout: int,
                                seen_coords: Set[Tuple[str, str, int, int]],
                                seen_keys: Set[Tuple[str, str, int]]) -> List[Dict[str, Any]]:
-    """Scan test/ dirs again and keep only secret findings, which the engine would otherwise skip."""
+    """The engine skips test folders: read them again for secrets only."""
     targets = _collect_test_dir_files(source_dir)
     if not targets:
         return []
@@ -934,7 +770,6 @@ def _run_test_path_secret_pass(source_dir: str, configs: List[str], timeout: int
     except json.JSONDecodeError:
         return []
     findings, _skipped, _dupes = _parse_engine_data(data, source_dir, seen_coords, seen_keys)
-    # Only secret-class hits belong here; injection/XSS rules stay ignored in tests.
     return [f for f in findings if _is_secret_finding(f)]
 
 
@@ -950,13 +785,10 @@ def _web_engine_cmd(source_dir: str, configs: List[str], jobs: int,
         cmd += ["--config", cfg]
     cmd += list(targets) if targets else [source_dir]
     cmd += ["--json", "--quiet", "--no-git-ignore", "--timeout", "60"]
-    # Otherwise the engine prefixes each rule id with the install-dependent config path.
+    # Otherwise the rule ids carry the install path.
     cmd += ["--no-rewrite-rule-ids"]
     cmd += code_engine.resource_args(jobs)
-    # A bare folder-name exclude (vendor, build, out...) drops a production
-    # JVM package of that name (src/main/java/com/acme/vendor/): such a name
-    # is excluded only where it is not a package folder, by anchored
-    # patterns. Whole-tree run only (batches never descend into those).
+    # A folder named vendor or build can also be a Java package.
     names = sorted(_VENDOR_DIR_NAMES)
     anchored: List[str] = []
     ignore_args: List[str] = []
@@ -967,11 +799,8 @@ def _web_engine_cmd(source_dir: str, configs: List[str], jobs: int,
     for vendor_dir in names + anchored:
         cmd += ["--exclude", vendor_dir]
     cmd += ignore_args
-    # Build artifacts are machine-generated anywhere, so excluded by broad glob.
     for build_glob in _BUILD_ARTIFACT_FILE_GLOBS:
         cmd += ["--exclude", build_glob]
-    # Lib-name globs / lib dir-names only suppress matches under a served-asset
-    # root; app code named like a lib (src/vue.js) stays in scope.
     rel_excludes = _scoped_vendor_lib_excludes(source_dir)
     if targets:
         # The engine matches a path exclude relative to each target it was given.
@@ -988,13 +817,11 @@ def _web_engine_cmd(source_dir: str, configs: List[str], jobs: int,
     return cmd
 
 
-# Above this many files, scan the tree in directory batches one after another
-# so the engine's memory stays bounded.
+# Batches keep the engine's memory bounded.
 _BATCH_THRESHOLD_FILES = 20000
 _BATCH_MAX_FILES = 8000
 
-# the engine's default ignore list. Batches must skip these, because an explicit
-# target bypasses the ignore list.
+# The engine's default ignore list, which an explicit target bypasses.
 _ENGINE_DEFAULT_IGNORED_DIRS = frozenset({
     ".git", ".svn", "_darcs", "build", "vendor", "dist", ".env", ".tox",
     "node_modules", ".npm", ".yarn", ".venv", "_opam", "_build", "_cargo",
@@ -1011,7 +838,6 @@ def _batch_limits() -> Tuple[int, int]:
 
 
 def _plan_batches(source_dir: str, max_files: int) -> List[List[str]]:
-    """Split source_dir into target lists of at most ~max_files files each."""
     import fnmatch
 
     skip_dirs = _ENGINE_DEFAULT_IGNORED_DIRS | _VENDOR_DIR_NAMES
@@ -1061,13 +887,7 @@ def _plan_batches(source_dir: str, max_files: int) -> List[List[str]]:
 
 
 def _engine_groups(configs: List[str]) -> List[Tuple[List[str], int]]:
-    """Group rule packs into engine runs.
-
-    The engine with more than one worker drops taint results at random and says
-    nothing about it, so every pack holding a taint rule gets its own
-    single-worker run; the packs then run side by side instead. Pattern-only
-    packs share one multi-worker run.
-    """
+    """Taint rules run with a single worker: with more, the engine loses results."""
     taint = [c for c in configs if _is_php_config(c) or code_engine.config_has_taint(c)]
     other = [c for c in configs if c not in taint]
     jobs = code_engine.engine_jobs()
@@ -1079,7 +899,6 @@ def _engine_groups(configs: List[str]) -> List[Tuple[List[str], int]]:
 
 def _run_engine_groups(source_dir: str, configs: List[str], timeout: int,
                         targets: Optional[List[str]] = None):
-    """Run each group concurrently; returns (status, merged_data, message)."""
     from concurrent.futures import ThreadPoolExecutor
 
     groups = _engine_groups(configs)
@@ -1172,19 +991,16 @@ def _run_web_engine(source_dir: str, configs: List[str],
     LAST_RUN_MEMORY_SKIPPED = _count_memory_skipped(data)
     LAST_RUN_TIMEOUT_SKIPPED = _count_timeout_skipped(data)
 
-    # Engine can emit one rule at one byte range several times (multiple binding sets);
-    # a second key collapses the same rule delivered by two configs.
+    # The engine can report one rule several times at the same place.
     seen_coords: Set[Tuple[str, str, int, int]] = set()
     seen_keys: Set[Tuple[str, str, int]] = set()
     findings, skipped_generated, duplicates_dropped = _parse_engine_data(
         data, source_dir, seen_coords, seen_keys)
 
-    # Secret-only pass over literal test/ dirs that the engine's default ignore hides.
     findings += _run_test_path_secret_pass(source_dir, configs, 60, seen_coords, seen_keys)
     LAST_RUN_SKIPPED_GENERATED = skipped_generated
     LAST_RUN_DUPLICATES_DROPPED = duplicates_dropped
 
-    # Collapse overlapping JWT-secret rules, then down-weight secret hits in test paths.
     findings = _collapse_jwt_aliases(findings)
     findings = _downweight_test_secrets(findings)
     findings = _downweight_test_findings(findings)
@@ -1203,8 +1019,6 @@ def _count_target_files(path: str) -> int:
 
 
 def _count_timeout_skipped(data: Dict[str, Any]) -> int:
-    """Files where at least one rule hit the per-file --timeout (engine keeps
-    rc 0 and drops that rule's findings for the file)."""
     paths: Set[str] = set()
     for err in data.get("errors", []) or []:
         kind = err.get("type", "")
@@ -1219,7 +1033,6 @@ def _count_timeout_skipped(data: Dict[str, Any]) -> int:
 
 
 def _count_memory_skipped(data: Dict[str, Any]) -> int:
-    """Files the engine skipped because a rule run hit the --max-memory ceiling."""
     paths: Set[str] = set()
     for err in data.get("errors", []) or []:
         kind = err.get("type", "")
@@ -1245,15 +1058,7 @@ VENDORED_UI_TAG = "vendored_ui_component"
 
 
 def route_vendored_ui_components(findings: List[Dict[str, Any]], source_dir: str) -> int:
-    """Report the upstream shadcn/ui chart component's <style> sink as INFO.
-
-    components/ui/chart.tsx is library code copied verbatim into generated
-    projects; its dangerouslySetInnerHTML renders CSS built only from a
-    constant and the chart colour config. The proof is exact-shape and
-    fail-closed (vendored_ui_component.prove_shadcn_chart_style): a modified
-    file, a second sink or the same code at another path keeps the rule
-    severity. Same decision as the narvy.io source scan. Returns how many
-    findings were lowered. Never raises."""
+    """Lowers the <style> of an unmodified shadcn/ui chart component to INFO."""
     n = 0
     cache: Dict[str, Optional[List[str]]] = {}
     for f in findings or []:
@@ -1283,15 +1088,13 @@ def route_vendored_ui_components(findings: List[Dict[str, Any]], source_dir: str
                 details["description"] = (details.get("description") or "") + f" [Narvy: informational - {reason}]"
                 f["details"] = details
             n += 1
-        except Exception:  # noqa: BLE001 - a proof error keeps the rule severity
+        except Exception:  # noqa: BLE001
             continue
     return n
 
 
 def analyze_source(source_dir: str, free_tier: bool = True) -> Dict[str, Any]:
-    """Run web/backend source-mode SAST over source_dir, read-only.
-    ``free_tier``: the user is on the free tier (or not logged in); picks the
-    wording of the coverage notes only, never what runs."""
+    """``free_tier`` only changes the wording of the notes."""
     empty_stats = {
         "stacks_detected": [], "stacks_unsupported": [], "files_scanned": 0,
     }
@@ -1303,10 +1106,10 @@ def analyze_source(source_dir: str, free_tier: bool = True) -> Dict[str, Any]:
 
     source_dir = canonical_path(source_dir)
     notes: List[str] = []
+    # (short label, note)
+    gaps: List[Tuple[str, str]] = []
     all_findings: List[Dict[str, Any]] = []
     rules_run: Dict[str, int] = {}
-    # The project's flavor / build-type names (an "abTest" flavor is
-    # production code, not a test source set).
     production_source.register_gradle_variants(source_dir)
 
     ported_stacks, unported_stacks = detect_web_stacks(source_dir)
@@ -1323,13 +1126,15 @@ def analyze_source(source_dir: str, free_tier: bool = True) -> Dict[str, Any]:
             f"been ported for that yet ({SUPPORTED_LANGUAGES_LABEL} are fully "
             f"covered). {detail}"
         )
+        gaps.append((f"code without a rule pack ({labels})", notes[-1]))
 
     for stack in sorted(ported_stacks):
         if stack in _LOW_COVERAGE_STACKS:
             text = _LOW_COVERAGE_STACKS[stack]
             if not free_tier:
-                text = _LOW_COVERAGE_STACKS_PAID.get(stack, text)
+                text = _LOW_COVERAGE_SUBSCRIBER.get(stack, text)
             notes.append(f"LIMITED COVERAGE: {text}")
+            gaps.append((f"part of the {_LOW_COVERAGE_LABELS[stack]} checks", notes[-1]))
 
     if not ported_stacks:
         notes.append(
@@ -1337,6 +1142,7 @@ def analyze_source(source_dir: str, free_tier: bool = True) -> Dict[str, Any]:
             "was detected in this directory - nothing to scan with the "
             "current rule packs."
         )
+        gaps.append(("the code (no supported language found)", notes[-1]))
         rule_defs = []
     else:
         configs = _resolve_configs(ported_stacks)
@@ -1372,6 +1178,8 @@ def analyze_source(source_dir: str, free_tier: bool = True) -> Dict[str, Any]:
                     "not reported on for code patterns (secrets in it are still reported): "
                     "generated code, its findings belong to the sources it was built from."
                 )
+                gaps.append((f"code patterns in {n_min} minified JavaScript file{'s' if n_min > 1 else ''}",
+                             notes[-1]))
             if LAST_RUN_MEMORY_SKIPPED:
                 notes.append(
                     f"{LAST_RUN_MEMORY_SKIPPED} file(s) were skipped by the structural "
@@ -1379,12 +1187,14 @@ def analyze_source(source_dir: str, free_tier: bool = True) -> Dict[str, Any]:
                     f"{code_engine.engine_max_memory_mb()} MB memory ceiling. Raise "
                     "NARVY_ENGINE_MAX_MEMORY_MB (0 = no ceiling) to cover them."
                 )
+                gaps.append((f"{LAST_RUN_MEMORY_SKIPPED} file(s) over the memory limit", notes[-1]))
             if LAST_RUN_TIMEOUT_SKIPPED:
                 notes.append(
                     f"{LAST_RUN_TIMEOUT_SKIPPED} file(s) were not fully analysed: at "
                     "least one rule hit the 60 s per-file timeout on them, so "
                     "their findings are incomplete, not clean."
                 )
+                gaps.append((f"part of {LAST_RUN_TIMEOUT_SKIPPED} file(s) over the time limit", notes[-1]))
             sg_note = code_engine.degraded_coverage_note()
             if sg_note:
                 notes.append(sg_note)
@@ -1406,13 +1216,10 @@ def analyze_source(source_dir: str, free_tier: bool = True) -> Dict[str, Any]:
         "stacks_unsupported": sorted(unported_stacks),
         "files_scanned": files_scanned,
         "notes": notes,
+        "coverage_gaps": gaps,
     }
 
 
-# Repository configuration secrets (.env, YAML, .properties, INI, compose): the
-# rules of the secrets_supplement pack that read config files. A web-source scan
-# runs them with the whole pack; Android and iOS source scans run them here, so
-# the same config file is reported whatever the app's platform (as on narvy.io).
 CONFIG_SECRET_RULE_IDS = (
     "narvy.secrets.ini-config-secret",
     "narvy.secrets.compose-env-secret",
@@ -1422,17 +1229,13 @@ CONFIG_SECRET_RULE_IDS = (
 )
 
 
-# The files the config-secret rules read (their `paths.include`): only these are
-# handed to the engine, so the pass costs a few seconds instead of a whole-tree run.
 _CONFIG_FILE_NAME_RE = re.compile(
     r"(?i)^(?:\.env(?:\..+)?|.+\.env|.+\.ya?ml|.+\.properties|.+\.ini|.+\.cfg|.+\.conf)$")
 _CONFIG_FILE_MAX_BYTES = 2 * 1024 * 1024
 _CONFIG_TARGET_CHUNK = 400
 
 
-# The folders the whole-tree pass never reads: its --exclude list plus
-# the engine's default ignore (test/ and tests/ included). A folder named .env/
-# is read (the engine reads it), and so are .yarn/, .github/ and _build/.
+# A folder named .env/ is read.
 _CONFIG_SKIP_DIRS = (_VENDOR_DIR_NAMES | frozenset((
     ".svn", "_darcs", "build", "vendor", "dist", ".tox", "node_modules", ".npm", ".venv",
     "_opam", "_cargo", "test", "tests", "testsuite",
@@ -1440,7 +1243,6 @@ _CONFIG_SKIP_DIRS = (_VENDOR_DIR_NAMES | frozenset((
 
 
 def _engine_ignore_patterns(source_dir: str) -> List[str]:
-    """Patterns of the scan root's engine ignore file (gitignore-like, no negation)."""
     try:
         with open(os.path.join(source_dir, externals.ENGINE_IGNORE_FILE), "r", encoding="utf-8", errors="ignore") as fh:
             lines = fh.read().splitlines()
@@ -1466,11 +1268,7 @@ def _ignored(rel: str, patterns: List[str]) -> bool:
 
 
 def config_file_targets(source_dir: str) -> List[str]:
-    """Config files under source_dir (.env, YAML, .properties, INI / conf, and
-    any file inside a folder named .env/), at most 2 MB each, in the folders
-    the whole-tree pass reads (same skipped folders, the root engine ignore file).
-    A symbolic link is not handed to the engine (it rejects a whole batch over
-    one); its target is read where it lives, when under the scan root."""
+    """Config files of at most 2 MB, in the folders the main scan reads."""
     out: List[str] = []
     patterns = _engine_ignore_patterns(source_dir)
     for root, dirs, files in os.walk(source_dir):
@@ -1481,7 +1279,6 @@ def config_file_targets(source_dir: str) -> List[str]:
                          and not (patterns and _ignored(os.path.join(rel_root, d), patterns)))
         in_env_dir = os.path.basename(root) == ".env"
         for f in sorted(files):
-            # a folder named .env/ (.env/local, .env/production) holds env files
             if not (in_env_dir or _CONFIG_FILE_NAME_RE.match(f)):
                 continue
             p = os.path.join(root, f)
@@ -1496,10 +1293,6 @@ def config_file_targets(source_dir: str) -> List[str]:
     return out
 
 
-# The engine reports a problem with its targets or rules in its JSON "errors";
-# such a pass did not read what it was given.
-# The dotenv rule's own path excludes, applied to the real path of a staged
-# .env/ file (templates and test files stay silent).
 _STAGED_SKIP_RE = re.compile(r"(?i)example|sample|template|\.dist$|\.tmpl$|test|mock|fixture")
 
 
@@ -1518,16 +1311,12 @@ LAST_CONFIG_PASS: Dict[str, Any] = {}
 
 
 def _run_config_targets(source_dir: str, cfg: str, targets: List[str]) -> List[Dict[str, Any]]:
-    """The engine over an explicit file list, in chunks; same parsing and test-path
-    down-ranking as the whole-tree pass."""
     timeout = code_engine.compute_engine_timeout_for_count(len(targets))
     seen_coords: Set[Tuple[str, str, int, int]] = set()
     seen_keys: Set[Tuple[str, str, int]] = set()
     findings: List[Dict[str, Any]] = []
     status, message = "ok", None
-    # The engine never reads a file inside a folder named .env/ (its built-in
-    # ignore): such files are read from a staged copy named *.env and their
-    # findings mapped back to the real path.
+    # The engine ignores folders named .env/: their files are read from a copy.
     staged = [t for t in targets if os.path.basename(os.path.dirname(t)) == ".env"
               and not _STAGED_SKIP_RE.search(os.path.relpath(t, source_dir))]
     targets = [t for t in targets if os.path.basename(os.path.dirname(t)) != ".env"] + staged
@@ -1575,8 +1364,7 @@ def _run_config_targets(source_dir: str, cfg: str, targets: List[str]) -> List[D
 
 
 def run_config_secret_rules(source_dir: str) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
-    """(findings, rule_defs) of the config-secret rules over source_dir. Never
-    raises; code_engine.LAST_RUN (the platform pass's status) is left as it was."""
+    """(findings, rule_defs). Never raises."""
     import tempfile
     pack = _pack_path("secrets_supplement")
     if not pack or not code_engine.is_available():
@@ -1599,7 +1387,7 @@ def run_config_secret_rules(source_dir: str) -> Tuple[List[Dict[str, Any]], List
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             yaml.safe_dump({"rules": rules}, fh, sort_keys=False)
         findings = _run_config_targets(source_dir, cfg, targets)
-    except Exception as e:  # noqa: BLE001 - an extra pass never breaks the platform scan
+    except Exception as e:  # noqa: BLE001
         findings = []
         LAST_CONFIG_PASS.update({"status": "error", "message": str(e)[:200], "files": len(targets)})
     finally:
@@ -1609,9 +1397,7 @@ def run_config_secret_rules(source_dir: str) -> Tuple[List[Dict[str, Any]], List
             pass
         code_engine.LAST_RUN.clear()
         code_engine.LAST_RUN.update(saved_run)
-        # A failed config pass is a degraded scan, never a clean one: it is
-        # reported (coverage notice, --fail-on exit 2) unless the platform
-        # pass already is.
+        # A failed pass is reported as incomplete, never as clean.
         if LAST_CONFIG_PASS.get("status") not in (None, "ok") and not saved_run.get("degraded"):
             code_engine._record_run(
                 LAST_CONFIG_PASS["status"] if LAST_CONFIG_PASS["status"] == "timeout" else "error",

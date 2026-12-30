@@ -1,14 +1,4 @@
-"""1.3.1 polish.
-
-* `narvy scan . --upload` names the app after the directory, not ".";
-  the SBOM / CBOM component name follows the same rule;
-* NARVY_API_TOKEN is read as an alias of NARVY_TOKEN;
-* the plan is shown by its public name ("Pro", not "titan");
-* --upload checks the token before the scan and exits 4 on a rejected
-  token or an unreachable server;
-* the local-scan hint only says "run narvy login" when logged out, and is
-  never printed with --upload.
-"""
+"""Repository links, exit codes and CI templates."""
 import argparse
 import os
 import shutil
@@ -28,8 +18,6 @@ def _console(monkeypatch):
     monkeypatch.setattr(cli_main, "console", Console(file=buf, width=240, no_color=True, highlight=False))
     return buf
 
-
-# --------------------------------------------------------------- "." target
 
 def test_dot_target_uploads_under_the_directory_name(monkeypatch, tmp_path):
     _console(monkeypatch)
@@ -56,8 +44,6 @@ def test_dot_target_bom_component_is_the_directory_name(monkeypatch, tmp_path):
     assert cbom.build_cbom(".")[0]["metadata"]["component"]["name"] == "shop-api"
 
 
-# --------------------------------------------------------------- token env
-
 def test_narvy_api_token_is_an_alias(monkeypatch, tmp_path):
     monkeypatch.setattr(auth, "CREDENTIALS_PATH", str(tmp_path / "none"))
     monkeypatch.setenv("NARVY_API_TOKEN", "alias-token")
@@ -65,8 +51,6 @@ def test_narvy_api_token_is_an_alias(monkeypatch, tmp_path):
     monkeypatch.setenv("NARVY_TOKEN", "main-token")
     assert auth.load_credentials()["token"] == "main-token"
 
-
-# --------------------------------------------------------------- plan name
 
 @pytest.mark.parametrize("raw,shown", [
     ("titan", "Pro"), ("starter", "Starter"), ("community", "Community"), ("free", "Community"),
@@ -92,8 +76,6 @@ def test_login_and_scans_show_the_public_plan_name(monkeypatch, tmp_path):
     cli_main.cmd_scans(argparse.Namespace(limit=10, status=None, format="table"))
     assert "k@example.org, Pro" in out.getvalue() and "titan" not in out.getvalue()
 
-
-# --------------------------------------------------------------- token check
 
 def _scan_args(target, upload):
     return argparse.Namespace(apk_path=str(target), max_mem="4g", force=False, upload=upload,
@@ -164,8 +146,6 @@ def test_no_token_check_without_upload(monkeypatch, tmp_path):
     assert ran == [1]
 
 
-# --------------------------------------------------------------- local hint
-
 def test_local_hint_depends_on_login(monkeypatch, tmp_path):
     buf = _console(monkeypatch)
     target, _ = _stub_scan(monkeypatch, tmp_path)
@@ -190,8 +170,6 @@ def test_upload_never_prints_the_local_only_hint(monkeypatch, tmp_path):
     out = buf.getvalue()
     assert "Local scan only" not in out and "narvy login" not in out
 
-
-# --------------------------------------------------------------- init-ci templates
 
 def test_ci_templates_upload_only_with_a_token_and_cache_vulndb():
     import os
@@ -225,8 +203,6 @@ def test_token_expansion_adds_upload_only_when_set(tmp_path):
                            capture_output=True, text=True).stdout
     assert with_token == "narvy|scan|.|--upload|" and empty == "narvy|scan|.|"
 
-
-# --------------------------------------------------------------- CI clone dirs
 
 @pytest.mark.parametrize("clone_dir,remote,expected", [
     ("opt/atlassian/pipelines/agent/build", "https://x-token-auth:SECRET@bitbucket.org/acme/payments-api.git",
@@ -285,13 +261,11 @@ def test_local_path_remotes_are_never_sent(remote):
     assert repo_identity.strip_credentials(remote) is None
 
 
-# --------------------------------------------------------------- severity mapping
-
 @pytest.mark.parametrize("raw,mapped", [
     ("ERROR", "HIGH"), ("WARNING", "MEDIUM"), ("INFO", "LOW"), ("error", "HIGH"),
     (None, "LOW"), ("", "LOW"), ("BOGUS", "MEDIUM"),
 ])
-def test_engine_severity_matches_the_platform(raw, mapped):
+def test_engine_severity_words(raw, mapped):
     from narvy import code_engine
     assert code_engine.map_severity(raw) == mapped
 
@@ -307,8 +281,6 @@ def test_no_engine_path_maps_error_to_critical():
 
 
 def test_ci_templates_pin_the_writing_cli_version():
-    """1.3.13 renamed the database cache path and variable the templates use;
-    1.3.15: init-ci writes the exact version of the CLI that runs it."""
     import os
     import re
     base = os.path.join(os.path.dirname(cli_main.__file__), "ci_templates")

@@ -1,9 +1,4 @@
-"""ELF program header reader for the 16 KB page size check.
-
-Google's documented check (developer.android.com/guide/practices/page-sizes)
-is: every PT_LOAD segment of a 64-bit shared library (arm64-v8a, x86_64) must
-have p_align >= 2**14. This reads exactly those fields.
-"""
+"""ELF header reader for the 16 KB page size check."""
 from __future__ import annotations
 
 import struct
@@ -38,7 +33,7 @@ class ELFInfo:
 
 
 def parse_elf_header(head: bytes) -> ELFInfo:
-    """Parse from the first bytes of the file (must include program headers)."""
+    """Needs the first bytes of the file, program headers included."""
     if len(head) < 64 or head[:4] != b"\x7fELF":
         raise ELFError("not an ELF file")
     ei_class = head[4]

@@ -1,4 +1,4 @@
-"""Load an IPA into bundles (app, extensions, frameworks) without extracting it."""
+"""Load an IPA in memory: app, extensions, frameworks."""
 from __future__ import annotations
 
 import plistlib
@@ -20,14 +20,14 @@ class IOSLoadError(Exception):
 @dataclass
 class Bundle:
     kind: str  # app | appex | framework | dylib
-    path: str  # directory inside the IPA, ending with "/" (dylib: the file path)
+    path: str  # ends with "/"; for a dylib, the file
     name: str
     info: Optional[dict]
     executable_path: Optional[str]
     slices: Optional[List[Slice]] = None
     load_error: str = ""
-    own_manifests: List[str] = field(default_factory=list)  # PrivacyInfo.xcprivacy paths that cover this binary
-    nested_manifests: List[str] = field(default_factory=list)  # resource-bundle manifests (static SDKs)
+    own_manifests: List[str] = field(default_factory=list)
+    nested_manifests: List[str] = field(default_factory=list)  # static SDKs
 
     @property
     def imports(self):
@@ -42,7 +42,7 @@ class IPA:
     app_dir: str
     info: dict
     bundles: List[Bundle]
-    manifests: Dict[str, Optional[dict]]  # path -> parsed plist (None if invalid)
+    manifests: Dict[str, Optional[dict]]  # None if invalid
     manifest_errors: Dict[str, str]
     names: List[str]
 
@@ -78,7 +78,6 @@ def load_ipa(arc: Archive, max_binary: int = 1024 * 1024 * 1024) -> IPA:
     except (KeyError, ArchiveError, Exception) as exc:  # noqa: BLE001
         raise IOSLoadError(f"cannot read {app_dir}Info.plist: {exc}") from exc
 
-    # ---- discover bundles
     bundle_dirs: List[tuple] = [("app", app_dir)]
     seen = {app_dir}
     for n in names:
@@ -93,7 +92,6 @@ def load_ipa(arc: Archive, max_binary: int = 1024 * 1024 * 1024) -> IPA:
                 if d not in seen:
                     seen.add(d)
                     bundle_dirs.append((kind, d))
-    # nested bundles discovered from deeper paths: make sure each is a real bundle (has Info.plist or binary)
     bundles: List[Bundle] = []
     for kind, d in bundle_dirs:
         try:
@@ -109,12 +107,10 @@ def load_ipa(arc: Archive, max_binary: int = 1024 * 1024 * 1024) -> IPA:
             exe = None
         name = posixpath.basename(d.rstrip("/"))
         bundles.append(Bundle(kind=kind if d != app_dir else "app", path=d, name=name, info=binfo, executable_path=exe))
-    # loose dylibs in Frameworks/ (outside .framework bundles)
     for n in names:
         if n.startswith(app_dir) and n.endswith(".dylib") and ".framework/" not in n:
             bundles.append(Bundle(kind="dylib", path=n, name=posixpath.basename(n), info=None, executable_path=n))
 
-    # ---- privacy manifests, assigned to the innermost enclosing code bundle
     manifest_paths = [n for n in names if n.startswith(app_dir) and posixpath.basename(n) == "PrivacyInfo.xcprivacy"]
     manifests: Dict[str, Optional[dict]] = {}
     errors: Dict[str, str] = {}
@@ -133,11 +129,9 @@ def load_ipa(arc: Archive, max_binary: int = 1024 * 1024 * 1024) -> IPA:
         if rel == "PrivacyInfo.xcprivacy":
             owner.own_manifests.append(mp)
         else:
-            # inside a resource bundle (e.g. Foo_Privacy.bundle/PrivacyInfo.xcprivacy): a statically
-            # linked SDK's manifest, which covers code linked into the owner's executable
+            # A statically linked SDK's manifest covers the owner's executable.
             owner.nested_manifests.append(mp)
 
-    # ---- parse executables
     for b in bundles:
         if b.executable_path is None:
             b.load_error = "no executable found"

@@ -129,8 +129,6 @@ def _make_dotnet_project(root: str) -> None:
     _write(os.path.join(root, "App.slnx"), "<Solution />\n")
     _write(os.path.join(root, "src", "Api", "Api.csproj"), _CSPROJ)
     _write(os.path.join(root, "src", "Api", "Handlers.cs"), _CS_VULNERABLE)
-    # A stray C header, the shape that could otherwise steal this repo for
-    # ios-source mode.
     _write(os.path.join(root, "lib", "native", "precomp.h"), "#pragma once\n")
 
 
@@ -229,7 +227,6 @@ def test_dotnet_repo_resolves_the_csharp_rule_pack():
         assert "csharp" in ported, f"C# not detected: got {ported}"
         configs = source_analyzer._resolve_configs(ported)
         basenames = {os.path.basename(c) for c in configs}
-        # C# code rules are premium; the free set is secrets + NuGet SCA.
         assert "csharp_narvy" not in basenames, basenames
         for always_on in ("secrets.yml", "secrets_supplement.yml"):
             assert always_on in basenames, f"{always_on} missing: got {basenames}"

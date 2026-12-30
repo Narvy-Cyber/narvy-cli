@@ -10,7 +10,6 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-# The loopback fixtures below have to be reachable through the SSRF guard.
 os.environ.setdefault("SSRF_GUARD_ALLOW_HOSTS", "127.0.0.1")
 
 from narvy.web.scanner import WebEngineScanner  # noqa: E402

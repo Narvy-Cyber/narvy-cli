@@ -1,14 +1,4 @@
-"""A package named test/ or vendor/ under src/main/java is the app's own code.
-
-narvy-cli 1.3.7 on an Android project: the command injection in
-``app/src/main/java/com/adv/app/test/P1InTestPkg.java`` and
-``.../vendor/P5InVendorPkg.java`` produced no finding (the engine's built-in
-ignore list drops test/ and vendor/ at any depth), and the one in
-``.../fixtures/P9FixturesPkg.java`` came out LOW (test-path downrank).
-
-Every "visible" test fails on 1.3.7; every "stays excluded" test is a
-non-regression guard.
-"""
+"""A package named test/ or vendor/ under src/main/java is the app's own code."""
 from __future__ import annotations
 
 import os
@@ -43,19 +33,16 @@ def _w(root, rel, txt="x"):
     return p
 
 
-# ---------------------------------------------------------------- helper
 @pytest.mark.parametrize("path,view", [
     ("app/src/main/java/com/adv/app/test/P1.java", "app/src/main/java/P1.java"),
     ("app/src/main/java/com/adv/app/vendor/P5.java:6", "app/src/main/java/P5.java:6"),
     ("/tmp/x/app/src/main/kotlin/com/a/tests/K.kt", "/tmp/x/app/src/main/kotlin/K.kt"),
-    # a production flavor / build type reads as src/main
     ("app/src/release/java/com/a/test/R.java", "app/src/main/java/R.java"),
     ("app/src/dev/java/R.java", "app/src/main/java/R.java"),
     ("app/src/qa/kotlin/com/x/K.kt", "app/src/main/kotlin/K.kt"),
     ("src/main/java/com/acme/web/test/Ctrl.java", "src/main/java/Ctrl.java"),
     ("app/src/latest/java/com/adv/app/test/L.java", "app/src/main/java/L.java"),
     ("Sources/App/Test/InTest.swift", "Sources/App/InTest.swift"),
-    # unchanged: real test sets, non-JVM, modules above the root, resources
     ("app/src/test/java/com/adv/app/T.java", "app/src/test/java/com/adv/app/T.java"),
     ("app/src/androidTest/java/com/a/test/T.java", "app/src/androidTest/java/com/a/test/T.java"),
     ("app/src/testDebug/java/com/a/test/T.java", "app/src/testDebug/java/com/a/test/T.java"),
@@ -108,7 +95,6 @@ def test_keep_package_dir_swiftpm_vendored_c_stays_out(tmp_path):
     assert ps.keep_package_dir(str(tmp_path / "Sources/App/vendor"))
 
 
-# --------------------------------------------------------- path filters
 @pytest.mark.parametrize("rel,is_test", [
     ("app/src/main/java/com/adv/app/fixtures/P9FixturesPkg.java", False),
     ("app/src/main/java/com/adv/app/test/P1InTestPkg.java", False),
@@ -145,7 +131,6 @@ def test_cbom_walk_keeps_package_dirs(tmp_path):
     assert got == set(keep)
 
 
-# ----------------------------------------------------- engine targeting
 def _tree(root):
     _w(root, "app/src/main/java/com/adv/app/test/P1.java", RCE.format(p="test", c="P1"))
     _w(root, "app/src/main/java/com/adv/app/vendor/P5.java", RCE.format(p="vendor", c="P5"))
@@ -166,10 +151,8 @@ def test_default_ignore_args_plan(tmp_path, verified):
     args = ps.default_ignore_args("engine", str(tmp_path))
     assert args[0] == ps.IGNORE_FLAG
     excl = [args[i + 1] for i, a in enumerate(args) if a == "--exclude"]
-    # the package folders are not excluded, the real ones are, anchored
     assert "/app/src/test/" in excl and "/vendor/" in excl and "/tests/" in excl
     assert not any("com/adv/app" in e for e in excl)
-    # the rest of the engine's default list is kept
     for pat in ("node_modules/", "*.min.js", "*_test.go", ".git"):
         assert pat in excl
     for word in ("test/", "tests/", "vendor/", "build/", "dist/", "testsuite/"):
@@ -185,16 +168,13 @@ def test_default_ignore_args_anchor_at_git_root(tmp_path, verified):
 
 
 def test_default_ignore_args_left_alone(tmp_path, verified, monkeypatch):
-    # no package folder: unchanged command
     _w(tmp_path, "a/src/main/java/com/x/A.java", "class A {}")
     _w(tmp_path, "a/src/test/java/com/x/T.java", "class T {}")
     assert ps.default_ignore_args("engine", str(tmp_path)) == []
-    # an engine ignore file governs the project
     other = tmp_path / "other"
     _tree(other)
     _w(other, externals.ENGINE_IGNORE_FILE, "build/\n")
     assert ps.default_ignore_args("engine", str(other)) == []
-    # engine is not the verified release
     ps._PLAN_MEMO.clear()
     third = tmp_path / "third"
     _tree(third)
@@ -223,7 +203,6 @@ def test_split_name_excludes(tmp_path):
     assert anchored == ["/gosvc/vendor/"]
 
 
-# ------------------------------------------------------------ end to end
 needs_engine = pytest.mark.skipif(
     not code_engine.is_available()
     or ps._engine_version(code_engine.engine_bin() or "") != ps._VERIFIED_ENGINE,
@@ -308,7 +287,6 @@ def test_web_source_spring_package_vs_go_php_vendor(tmp_path):
         assert gone not in files
 
 
-# ------------------------------------------- flavors named <x>Test (R1)
 GROOVY = """android {
   buildTypes { release { minifyEnabled true } minifiedTest { } }
   productFlavors { abTest { dimension "x" } prod { } }

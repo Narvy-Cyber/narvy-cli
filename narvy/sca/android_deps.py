@@ -1,4 +1,4 @@
-"""Android SCA: find dependencies in an APK/AAB and look up CVEs in the vulnerability database."""
+"""Vulnerable libraries of an APK or AAB."""
 
 from __future__ import annotations
 
@@ -7,16 +7,16 @@ import logging
 import re
 import zipfile
 from dataclasses import dataclass
-from typing import Any, Dict, List, Set, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
+from .fix_version import advice as fix_advice
 from .vulndb_client import SCA_DEPENDENCY_CWE, SCA_DEPENDENCY_CWE_SECONDARY, MAX_DEPENDENCIES_PER_SCAN, VulnDBClient, coverage_after, coverage_before, get_default_client
 
 logger = logging.getLogger(__name__)
 
-# Maven coordinates (group:artifact:version) found as .dex string constants.
 _MAVEN_COORD_PATTERN = re.compile(r'([a-zA-Z0-9_.-]+):([a-zA-Z0-9_.-]+):([0-9][a-zA-Z0-9_.-]*)')
 
-# Lower number = more authoritative, wins dedup.
+# The lower number wins.
 _SOURCE_PRIORITY = {
     "pom.properties": 0,
     "version-string": 1,
@@ -25,10 +25,8 @@ _SOURCE_PRIORITY = {
     "dex-strings": 4,
 }
 
-# Per-scan cap on unique dependencies queried (reported as partial when reached).
 _MAX_DETAIL_QUERIES = MAX_DEPENDENCIES_PER_SCAN
 
-# The scan finds the library version, never a call into its vulnerable code.
 NO_CALL_TAG = "vulnerable_version_no_call"
 NO_CALL_TEXT = "Vulnerable version present, call not verified."
 
@@ -45,7 +43,8 @@ class _Dep:
         return f"{self.group_id}:{self.artifact_id}"
 
 
-def _extract_from_version_files(zf: zipfile.ZipFile) -> List[_Dep]:
+def _extract_from_version_files(zf: zipfile.ZipFile, unchecked: Optional[Set[str]] = None) -> List[_Dep]:
+    """``unchecked`` receives the libraries without a readable version."""
     deps = []
     GROUP_MAPPINGS = {
         'kotlinx_coroutines': 'org.jetbrains.kotlinx',
@@ -56,7 +55,7 @@ def _extract_from_version_files(zf: zipfile.ZipFile) -> List[_Dep]:
         if not (name.startswith('META-INF/') and name.endswith('.version')):
             continue
         try:
-            filename = name.replace('META-INF/', '').replace('.version', '')
+            filename = name[len('META-INF/'):-len('.version')]
             if '_' in filename:
                 parts = filename.rsplit('_', 1)
                 group_id = parts[0]
@@ -66,10 +65,9 @@ def _extract_from_version_files(zf: zipfile.ZipFile) -> List[_Dep]:
                 artifact_id = filename.split('.')[-1]
 
             version = zf.read(name).decode('utf-8', errors='ignore').strip()
-            if not version or len(version) > 20 or 'task' in version.lower() or ':' in version:
-                continue
             if len(group_id) <= 3 or len(artifact_id) <= 2:
                 continue
+            readable = version and len(version) <= 20 and 'task' not in version.lower() and ':' not in version
 
             for prefix, mapped_group in GROUP_MAPPINGS.items():
                 if group_id.startswith(prefix):
@@ -78,8 +76,10 @@ def _extract_from_version_files(zf: zipfile.ZipFile) -> List[_Dep]:
                     group_id = mapped_group
                     break
 
-            if version and group_id and artifact_id:
+            if readable:
                 deps.append(_Dep(group_id, artifact_id, version, 'version-file'))
+            elif unchecked is not None:
+                unchecked.add(f"{group_id}:{artifact_id}")
         except Exception as e:
             logger.debug(f"[SCA] Error reading {name}: {e}")
     return deps
@@ -127,15 +127,20 @@ def _extract_from_gradle_metadata(zf: zipfile.ZipFile) -> List[_Dep]:
     return deps
 
 
+_TEST_WORDS = frozenset(('example', 'test', 'tests', 'examples', 'sample', 'samples', 'demo', 'demos', 'mock'))
+
+
 def _is_valid_dependency(group_id: str, artifact_id: str) -> bool:
-    """Drop noisy coordinates; a group id with no dot is usually an obfuscated class name."""
+    """A group id with no dot is usually an obfuscated class name."""
     invalid_patterns = (
-        'example', 'test', 'sample', 'demo', 'mock',
         'android.support', 'androidx.', 'com.android.',
         'kotlin.', 'kotlinx.',
     )
     full_name = f"{group_id}.{artifact_id}".lower()
     if any(p in full_name for p in invalid_patterns):
+        return False
+    # Whole words: "attestation" holds "test".
+    if _TEST_WORDS & set(re.split(r'[^a-z]+', full_name)):
         return False
     if '.' not in group_id:
         return False
@@ -174,8 +179,7 @@ def _extract_from_dex_packages(zf: zipfile.ZipFile) -> List[_Dep]:
     return deps
 
 
-# Recovers a version from a runtime string constant on R8-shrunk builds that
-# strip pom.properties and carry no literal Maven coordinate. Kept narrow.
+# R8 can remove pom.properties: read the version from a text of the app.
 _VERSION_STRING_PATTERNS: List[Tuple[str, str, str]] = [
     # (regex, group:artifact, description)
     (r'okhttp/(\d+\.\d+\.\d+)', 'com.squareup.okhttp3:okhttp', 'OkHttp User-Agent literal'),
@@ -210,11 +214,11 @@ def _extract_from_version_strings(zf: zipfile.ZipFile) -> List[_Dep]:
     return deps
 
 
-def extract_dependencies(apk_path: str) -> List[_Dep]:
+def extract_dependencies(apk_path: str, unchecked: Optional[Set[str]] = None) -> List[_Dep]:
     all_deps: List[_Dep] = []
     try:
         with zipfile.ZipFile(apk_path, 'r') as zf:
-            all_deps.extend(_extract_from_version_files(zf))
+            all_deps.extend(_extract_from_version_files(zf, unchecked))
             all_deps.extend(_extract_from_pom_properties(zf))
             all_deps.extend(_extract_from_gradle_metadata(zf))
             all_deps.extend(_extract_from_version_strings(zf))
@@ -223,6 +227,8 @@ def extract_dependencies(apk_path: str) -> List[_Dep]:
         logger.error(f"[SCA] Invalid APK/AAB file: {apk_path}")
     except Exception as e:
         logger.error(f"[SCA] Error extracting dependencies from {apk_path}: {e}")
+    if unchecked is not None:
+        unchecked -= {d.maven_name for d in all_deps}
     return all_deps
 
 
@@ -250,11 +256,9 @@ def _finding_from_vulndb(dep: _Dep, vulndb_finding_dict: Dict[str, Any]) -> Dict
         f"{dep.maven_name}@{dep.version} is affected by {cve_id} "
         f"(detected via {dep.source}). {summary}"
     )
-    recommendation = (
-        f"Update {dep.maven_name} to version {fixed_version} or later."
-        if fixed_version
-        else f"No fixed version is listed by the vulnerability database yet for {dep.maven_name}. "
-             f"Check {dep.group_id}:{dep.artifact_id}'s release notes / consider an alternative library."
+    recommendation = fix_advice(dep.maven_name, dep.version, vulndb_finding_dict) or (
+        f"No fixed version is listed by the vulnerability database yet for {dep.maven_name}. "
+        f"Check {dep.group_id}:{dep.artifact_id}'s release notes / consider an alternative library."
     )
 
     rule_id = f"SCA-{cve_id}"
@@ -270,7 +274,7 @@ def _finding_from_vulndb(dep: _Dep, vulndb_finding_dict: Dict[str, Any]) -> Dict
             "cwe_secondary": SCA_DEPENDENCY_CWE_SECONDARY,
             "masvs": "MSTG-CODE-5",
         },
-        # SARIF startLine requires an int; a dependency finding has no source line.
+        # SARIF needs a line.
         "line": 1,
         "engine": "sca",
         "sca": {
@@ -304,13 +308,13 @@ def _rule_def_from_finding(finding: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def scan(apk_path: str, vulndb_client: VulnDBClient = None) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], Dict[str, Any]]:
-    """Scan an APK/AAB for vulnerable third-party dependencies: (findings, rule_defs, stats)."""
+    """(findings, rule_defs, stats)."""
     client = vulndb_client or get_default_client()
 
-    all_deps = extract_dependencies(apk_path)
+    unchecked: Set[str] = set()
+    all_deps = extract_dependencies(apk_path, unchecked)
     deduped = _dedupe_by_coordinate(all_deps)
 
-    # "_detected" is the pre-cap count; "_checked" is what was actually queried.
     stats: Dict[str, Any] = {
         "total_dependencies_detected": len(all_deps),
         "unique_dependencies_detected": len(deduped),
@@ -318,6 +322,9 @@ def scan(apk_path: str, vulndb_client: VulnDBClient = None) -> Tuple[List[Dict[s
         "dependencies_capped": False,
         "cves_found": 0,
         "vulnerable_dependencies": 0,
+        "dependencies_without_version": sorted(unchecked),
+        "not_checked_with_advisories": [
+            n for n in sorted(unchecked) if getattr(client, "may_have_advisories", lambda *_: True)(n, "Maven")],
     }
 
     if not deduped:
@@ -332,7 +339,6 @@ def scan(apk_path: str, vulndb_client: VulnDBClient = None) -> Tuple[List[Dict[s
         deduped = deduped[:_MAX_DETAIL_QUERIES]
         stats["unique_dependencies_checked"] = len(deduped)
 
-    # Batch existence pre-filter: spend a full detail query only on packages with a vuln.
     pkg_version_pairs = [(d.maven_name, d.version) for d in deduped]
     has_vuln = client.has_any_vuln_batch(pkg_version_pairs, ecosystem="Maven")
 

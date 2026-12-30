@@ -24,8 +24,7 @@ from rich.markup import escape as rich_escape
 from rich.prompt import Confirm
 
 import warnings
-# Silence third-party import noise (requests RequestsDependencyWarning + urllib3
-# 'strict' FutureWarning) only; runs before narvy imports pull in requests.
+# Hides import warnings of requests and urllib3.
 warnings.filterwarnings("ignore", category=FutureWarning, module=r"urllib3(\..*)?")
 try:
     with warnings.catch_warnings():
@@ -33,7 +32,6 @@ try:
         from requests.exceptions import RequestsDependencyWarning as _RequestsDependencyWarning
     warnings.filterwarnings("ignore", category=_RequestsDependencyWarning)
 except Exception:
-    # If the class ever moves, fall back to a module-scoped filter on requests.
     warnings.filterwarnings("ignore", module=r"requests(\..*)?")
 
 from narvy import __version__
@@ -50,20 +48,22 @@ from . import baseline as baseline_mod
 from . import html_report
 from .third_party_filter import get_own_package_roots, resolve_file_scope, check_android_override, detect_own_package
 from .scope_config import load_scope_config
-from . import code_engine
+from . import code_engine, rsa_transformation
 from . import platform_support
 from .pathnorm import canonical_path
 from . import crypto_taint_lite
-from . import baas_security
+from . import baas_security, dart_secrets
 from . import native_hardening
 from . import compiled_bundle
 from .doctor import run_doctor
 from .ios import binary_analyzer as ios_binary_analyzer
 from .ios import source_analyzer as ios_source_analyzer
+from .ios import no_confidence
 from .ios.third_party_filter import IOS_VENDOR_DIR_NAMES
 from .android import source_analyzer as android_source_analyzer
 from .android import split_bundle
 from .web import source_analyzer as web_source_analyzer
+from . import unread_files
 from .sca import android_deps as sca_android_deps
 from .sca import ios_deps as sca_ios_deps
 from .sca import web_deps as sca_web_deps
@@ -76,21 +76,17 @@ from .host.ssh_exec import HostConn, SSHExecError, _validate_conn
 from .host.audit import audit_host
 from .store_check import cli as store_check_cli
 from .host.report import normalize_host_findings, severity_counts as host_severity_counts
-# cloud/aws_scan.py and its boto3 dependency are imported lazily inside
-# cmd_cloud_scan(): boto3 is an opt-in extra, not a dependency of the whole CLI.
+# boto3 is optional: aws_scan is imported when used.
 
-# Human/progress/status UI goes to stderr so stdout carries only the machine
-# payload (JSON/SARIF, or the results table via out_console).
+# Messages go to stderr, results to stdout.
 console = Console(stderr=True)
 out_console = Console()
 
-# Check the real fd: rich says "terminal" whenever FORCE_COLOR is set, which
-# would dump spinner frames into CI logs.
+# rich says "terminal" when FORCE_COLOR is set: check the real one.
 _STDERR_IS_TTY = sys.stderr.isatty()
 
 
 def _progress_interval() -> float:
-    """Seconds between non-TTY 'still running' lines (NARVY_PROGRESS_INTERVAL, default 30, 0 = off)."""
     raw = os.environ.get("NARVY_PROGRESS_INTERVAL", "").strip()
     try:
         return max(0.0, float(raw)) if raw else 30.0
@@ -99,7 +95,7 @@ def _progress_interval() -> float:
 
 
 class _PlainProgress:
-    """Plain-text progress for non-TTY output: one line per step plus a periodic 'still running'."""
+    """Progress lines when the output is not a terminal."""
 
     def __init__(self, out, interval=None):
         self._out = out
@@ -158,7 +154,6 @@ class _PlainProgress:
 
 
 def scan_progress():
-    """Rich spinner on a real TTY; plain, one-line-per-step status otherwise."""
     if _STDERR_IS_TTY:
         return Progress(console=console, disable=False)
     return _PlainProgress(console)
@@ -167,16 +162,16 @@ def scan_progress():
 WEB_MAX_RATE_LIMIT = 50
 WEB_DEFAULT_RATE_LIMIT = 20
 
-# getpass raises termios.error/EOFError under CI (non-TTY/closed stdin); termios is POSIX-only.
+# getpass raises these without a terminal; termios is POSIX only.
 _GETPASS_ERRORS = [EOFError, KeyboardInterrupt, OSError]
-try:  # pragma: no cover - platform dependent
+try:  # pragma: no cover
     import termios as _termios
     _GETPASS_ERRORS.append(_termios.error)
-except ImportError:  # pragma: no cover - Windows
+except ImportError:  # pragma: no cover
     pass
 _GETPASS_ERRORS = tuple(_GETPASS_ERRORS)
 
-# Exit codes. The same contract for every command; listed in `narvy --help`.
+# Exit codes, the same for every command.
 EXIT_OK = 0
 EXIT_FAIL_ON = 1        # --fail-on: a finding at or above the threshold
 EXIT_COVERAGE = 2       # --fail-on: nothing breached, but a pass did not fully run
@@ -189,7 +184,10 @@ EXIT_CODES_HELP = (
     "  1  --fail-on: at least one finding at or above the threshold\n"
     "  2  --fail-on: nothing reached the threshold, but part of the scan did not\n"
     "     run (for example a timed-out pass or an unreachable CVE database), so\n"
-    "     the result cannot be certified clean\n"
+    "     the result cannot be certified clean. What is only named as not covered\n"
+    "     (another app of the repository, code Narvy has no analyzer for, a\n"
+    "     method or a file read in part) does not change the exit code: read\n"
+    "     summary.scan_status and not_covered in the JSON report to gate on it\n"
     "  3  the target or arguments are not usable (path not found, unsupported\n"
     "     file type or project, refused URL, invalid option)\n"
     "  4  the scan, login, upload or report write failed\n"
@@ -201,11 +199,12 @@ FAIL_ON_HELP = (
     "CI gate: exit 1 if any finding is at or above this severity ('any' = Low "
     "and above; an Info finding never fails the gate, as on narvy.io). If "
     "nothing reaches it but part of the scan did not run, exit 2 "
-    "instead of 0, because the result cannot be certified clean. Without "
+    "instead of 0, because the result cannot be certified clean. What is only "
+    "named as not covered (another app of the repository, code Narvy has no "
+    "analyzer for) does not change the exit code. Without "
     "--fail-on the exit code is 0 whatever is found."
 )
 
-# Public documentation (the repository README/SETUP guide).
 DOCS_URL = "https://github.com/Narvy-Cyber/narvy-cli/blob/main/SETUP.md"
 
 
@@ -217,15 +216,14 @@ class _ArgumentParser(argparse.ArgumentParser):
         self.exit(EXIT_BAD_TARGET, f"{self.prog}: error: {message}\n")
 
 
-# The decompiler takes -Xmx<size>; anything else leaks a raw JVM error, so gate it.
+# Anything else would show a raw Java error.
 _MAX_MEM_RE = re.compile(r"^\d+[mMgGkK]?$")
 
 _SEVERITY_LEVEL = {"critical": 5, "high": 4, "medium": 3, "low": 2, "info": 1}
 
 _IOS_SOURCE_MARKER_EXTS = (".xcodeproj", ".xcworkspace")
 _IOS_SOURCE_MARKER_FILES = ("Package.swift",)
-# `.h` is deliberately absent: a header is just as likely C or C++, so it
-# would select ios-source for any repo vendoring a C library.
+# No .h: it can be C or C++.
 _IOS_SOURCE_CODE_EXTS = (".swift", ".m", ".mm")
 _IOS_DETECT_MAX_DEPTH = 6
 
@@ -233,8 +231,7 @@ _ANDROID_BINARY_EXTS = (".apk", ".aab")
 _ANDROID_GRADLE_ROOT_FILES = ("build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts")
 _ANDROID_MANIFEST_FILENAME = "AndroidManifest.xml"
 
-# Gradle is a general-purpose JVM build tool, so a Gradle file alone is not
-# evidence of Android. Any one of the markers below is required instead.
+# Gradle alone does not mean Android.
 _ANDROID_GRADLE_PLUGIN_IDS = (
     "com.android.application",
     "com.android.library",
@@ -243,8 +240,7 @@ _ANDROID_GRADLE_PLUGIN_IDS = (
     "com.android.asset-pack",
     "com.android.fused-library",
 )
-# Anchored so a bare "android" in a comment or a coordinate cannot match. The
-# `android { }` block is the only marker left when AGP is wired via buildSrc.
+# A bare "android" in a comment must not match.
 _ANDROID_GRADLE_DSL_RE = re.compile(
     r"""apply\s+plugin\s*:\s*['"]android(-library)?['"]"""
     r"""|^\s*android\s*\{"""
@@ -269,27 +265,21 @@ _WEB_SOURCE_MARKER_FILES = (
     "Gemfile", "Gemfile.lock", "Cargo.toml", "Cargo.lock",
     "packages.config", "Directory.Packages.props",
 )
-# Markers with no fixed filename: .NET manifests are named after their project.
 _WEB_SOURCE_MARKER_SUFFIXES = (
     ".gemspec", ".csproj", ".fsproj", ".vbproj", ".sln", ".slnx",
 )
-# Fallback for projects with no manifest (e.g. plain .php files). Only reached
-# after the iOS and Android checks fail.
 _WEB_SOURCE_CODE_EXTS = (
     ".php", ".py", ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx",
     ".go", ".rb", ".rs", ".java", ".cs", ".vb", ".fs",
 )
-# 6 to match the iOS/Android detectors: monorepos nest a service's manifest
-# several levels deep (org/team/service/src), so a shallow cap missed them.
 _WEB_SOURCE_DETECT_MAX_DEPTH = 6
 
-# .NET manifests. A cross-platform .NET app (MAUI/Xamarin) ships a generated
-# AndroidManifest.xml but is C# at heart, so it must not route to android-source.
+# A MAUI or Xamarin app holds an AndroidManifest.xml but is C#.
 _DOTNET_PROJECT_SUFFIXES = (".sln", ".slnx", ".csproj", ".fsproj", ".vbproj")
 
 
 def _looks_like_web_source_dir(path: str) -> bool:
-    """Only valid after the iOS-source and Android-source checks both returned False."""
+    """Call it once iOS and Android are ruled out."""
     base_depth = path.rstrip(os.sep).count(os.sep)
     for root, dirs, files in os.walk(path):
         depth = root.rstrip(os.sep).count(os.sep) - base_depth
@@ -328,7 +318,6 @@ def _looks_like_ios_source_dir(path: str) -> bool:
 
 
 def _has_ios_project_marker(path: str) -> bool:
-    """Xcode project/workspace or Package.swift at the scan root (not nested)."""
     try:
         entries = os.listdir(path)
     except OSError:
@@ -340,7 +329,6 @@ def _has_ios_project_marker(path: str) -> bool:
 
 
 def _file_head_contains(path: str, needles, regex=None) -> bool:
-    """True if the head of `path` contains any of `needles` or matches `regex`."""
     try:
         with open(path, "r", encoding="utf-8", errors="ignore") as f:
             head = f.read(_ANDROID_BUILD_FILE_SNIFF_BYTES)
@@ -353,7 +341,6 @@ def _file_head_contains(path: str, needles, regex=None) -> bool:
 
 
 def _has_android_gradle_marker(path: str) -> bool:
-    """True if path holds an Android Gradle build (AGP plugin id, `android {}` DSL, or AndroidX property)."""
     base_depth = path.rstrip(os.sep).count(os.sep)
     for root, dirs, files in os.walk(path):
         depth = root.rstrip(os.sep).count(os.sep) - base_depth
@@ -373,7 +360,6 @@ def _has_android_gradle_marker(path: str) -> bool:
 
 
 def _has_android_manifest(path: str) -> bool:
-    """True if an AndroidManifest.xml exists anywhere in the (pruned) tree."""
     base_depth = path.rstrip(os.sep).count(os.sep)
     for root, dirs, files in os.walk(path):
         depth = root.rstrip(os.sep).count(os.sep) - base_depth
@@ -387,7 +373,6 @@ def _has_android_manifest(path: str) -> bool:
 
 
 def _has_dotnet_project_marker(path: str) -> bool:
-    """True if a .NET solution/project file exists (.sln/.csproj/.fsproj/.vbproj)."""
     base_depth = path.rstrip(os.sep).count(os.sep)
     for root, dirs, files in os.walk(path):
         depth = root.rstrip(os.sep).count(os.sep) - base_depth
@@ -402,12 +387,10 @@ def _has_dotnet_project_marker(path: str) -> bool:
 
 
 def _looks_like_android_source_dir(path: str) -> bool:
-    """True if path holds an AndroidManifest.xml or an Android Gradle marker."""
     return _has_android_manifest(path) or _has_android_gradle_marker(path)
 
 
 def _has_android_marker_outside_android_dirs(path: str) -> bool:
-    """True if an Android manifest or Gradle marker exists outside any `android/` dir."""
     base = path.rstrip(os.sep)
     base_depth = base.count(os.sep)
 
@@ -438,7 +421,7 @@ def _has_android_marker_outside_android_dirs(path: str) -> bool:
 
 
 def _is_hybrid_web_primary(path: str) -> bool:
-    """React Native / Capacitor monorepo: JS/TS at the root, native code only under android/."""
+    """JavaScript app at the root, native code only in android/."""
     if not os.path.isfile(os.path.join(path, "package.json")):
         return False
     if not _has_code_outside(path, _JS_CODE_EXTS, _HYBRID_SKIP_DIRS):
@@ -447,7 +430,7 @@ def _is_hybrid_web_primary(path: str) -> bool:
 
 
 def _looks_like_jvm_non_android_dir(path: str) -> bool:
-    """Only valid after _looks_like_android_source_dir and _looks_like_web_source_dir said no."""
+    """Call it once Android and web are ruled out."""
     base_depth = path.rstrip(os.sep).count(os.sep)
     for root, dirs, files in os.walk(path):
         depth = root.rstrip(os.sep).count(os.sep) - base_depth
@@ -462,49 +445,36 @@ def _looks_like_jvm_non_android_dir(path: str) -> bool:
 
 
 def _detect_scan_mode(target_path: str) -> str:
-    """Detect scan mode (android / android-bundle / android-source / ios-binary / ios-source / web-source); mobile markers win over the web-source fallback."""
     if os.path.isdir(target_path):
         if _has_ios_project_marker(target_path):
             return "ios-source"
-        # Android/web manifests beat a stray .m/.mm/.swift file (e.g. a Cgo bridge in a Go repo).
+        # A stray .m or .swift file does not make an iOS project.
         if _looks_like_android_source_dir(target_path):
-            # RN/Capacitor monorepo: native lives only in a nested android/ subdir
-            # while the primary JS/TS surface sits at the root. Scan the JS/TS.
             if _is_hybrid_web_primary(target_path):
                 return "web-source"
-            # MAUI/Xamarin ships an AndroidManifest.xml but no Gradle build; it's C#,
-            # so it goes to web-source.
             if _has_dotnet_project_marker(target_path) and not _has_android_gradle_marker(target_path):
                 pass
             else:
                 return "android-source"
-        # iOS projects below the root (up to 4 levels) beat a root Gemfile /
-        # package.json that only pins build tooling (fastlane, CocoaPods): a
-        # multi-sample iOS repo is an iOS repo. A real web app at the root
-        # (Rails routes / config.ru, Express, Django...) keeps the web route.
+        # A root Gemfile or package.json can just hold the tools of the iOS projects below.
         if app_inventory.ios_below_root_wins(target_path):
             return "ios-source"
         if _looks_like_web_source_dir(target_path):
             return "web-source"
         if _looks_like_jvm_non_android_dir(target_path):
             return "web-source"
-        # Weak fallback: bare Swift/Obj-C source with no competing manifest.
         if _looks_like_ios_source_dir(target_path):
             return "ios-source"
         raise UnsupportedScanTarget(
-            "This doesn't look like a supported scan target (not an .apk, not "
-            "an .aab, not an .ipa, not an iOS Xcode/Swift project, not an "
-            "Android Gradle project, not a web/backend project with a "
-            "recognized manifest - package.json/requirements.txt/"
-            "composer.json/go.mod/Gemfile/Cargo.toml/pom.xml/build.gradle/"
-            "*.csproj/*.sln/etc)."
+            "This doesn't look like a supported scan target. "
+            + unread_files.refusal(target_path, lambda name: _prune_dir(name, "web-source"))
         )
     ext = os.path.splitext(target_path)[1].lower()
     if ext == ".ipa":
         return "ios-binary"
     if ext in _ANDROID_BINARY_EXTS:
         return "android"
-    # .apkm / .xapk / .apks are ZIPs of sibling APKs, unreadable by the decompiler.
+    # ZIP files of several APKs.
     if split_bundle.is_split_bundle(target_path):
         return "android-bundle"
     raise UnsupportedScanTarget(
@@ -525,7 +495,6 @@ _HYBRID_SKIP_DIRS = frozenset({
 
 
 def _has_code_outside(target_path: str, exts, skip_dirs, max_depth: int = 4) -> bool:
-    """True if a source file with one of `exts` exists outside `skip_dirs`."""
     base_depth = target_path.rstrip(os.sep).count(os.sep)
     for root, dirs, files in os.walk(target_path):
         depth = root.rstrip(os.sep).count(os.sep) - base_depth
@@ -558,15 +527,10 @@ def _subdir_has(target_path: str, subdir: str, exts, names=(), max_depth: int = 
     return False
 
 
-# Deep enough for any real repository; the walk is also bounded by folder count.
 _ANY_DEPTH = 32
 _PACKAGE_WALK_MAX_DIRS = 50000
 
-# A package root: a manifest, with code of its language in the package (in
-# `code_dirs` of it when given). (label, manifests, code extensions,
-# code_dirs, scan modes that analyse the language). Dart has no analyzer in
-# any mode; the others are analysed by the web/backend scan only. Swift /
-# Obj-C and Java / Kotlin trees have their own notes below.
+# (label, manifests, code extensions, code folders, scan modes that read it)
 _PACKAGE_LANGUAGES = (
     ("Dart", ("pubspec.yaml",), (".dart",), ("lib", "bin"), ()),
     ("Rust", ("Cargo.toml",), (".rs",), None, ("web-source",)),
@@ -578,22 +542,17 @@ _PACKAGE_LANGUAGES = (
     ("C#", (".csproj",), (".cs",), None, ("web-source",)),
     ("JavaScript/TypeScript", ("package.json",), _JS_CODE_EXTS, None, ("web-source",)),
 )
-# Never product code of the scanned app: vendored, generated, tool caches.
 _PACKAGE_SKIP_DIRS = frozenset({
     "node_modules", "Pods", "Carthage", "vendor", "DerivedData", ".gradle", "__pycache__",
     "venv", ".venv", ".build", "build", "dist", "out", "target", "coverage", ".dart_tool",
     "fastlane", "Dependencies",
 })
-# Cordova's generated and vendored trees. A Flutter app kept there is still an
-# app (its Dart is named); other code there is not the app's own.
+# Generated by Cordova.
 _GENERATED_APP_DIRS = frozenset({"platforms", "plugins"})
-# Build, release, CI and docs-site tooling: the scripts there (Ruby, Python,
-# JavaScript) are not the app's code.
 _SCRIPT_TOOLING_DIRS = frozenset({
     "scripts", "script", "ci_scripts", "tools", "tool", "taskcluster", "website",
 })
 _SCRIPT_LANGUAGES = frozenset({"Ruby", "Python", "JavaScript/TypeScript"})
-# Desktop builds of a cross-platform repo: not part of an Android or iOS app.
 _DESKTOP_DIR_RE = re.compile(r"^(desktop|linux|windows.*)$", re.IGNORECASE)
 _MOBILE_MODES = frozenset({"android-source", "ios-source"})
 # Gems that only build, test, lint or release a mobile app.
@@ -608,7 +567,6 @@ _TOOLING_PY_RE = re.compile(
     r"^(pre-commit|ruff|black|flake8.*|isort|mypy|pylint|pytest.*|tox|nox|coverage|"
     r"bump2version|bumpversion|yamllint|codespell|pip|setuptools|wheel|twine)$", re.IGNORECASE)
 _PY_REQ_RE = re.compile(r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)", re.MULTILINE)
-# JavaScript files that only configure tools (commitlint, eslint, prettier...).
 _JS_CONFIG_FILE_RE = re.compile(
     r"^(\..*|.*\.config\.[cm]?[jt]s|(gruntfile|gulpfile|dangerfile)\.[cm]?[jt]s)$", re.IGNORECASE)
 _MODE_LABEL = {"android-source": "Android", "ios-source": "iOS", "web-source": "web/backend"}
@@ -620,8 +578,7 @@ def _manifest_matches(filenames, manifests) -> bool:
 
 
 def _is_tooling_manifest(label: str, d: str, filenames) -> bool:
-    """A Gemfile, requirements.txt or pyproject.toml that only pins build,
-    test or release tools: not a package of the app."""
+    """It only lists build, test or release tools."""
     def _read(name):
         try:
             with open(os.path.join(d, name), encoding="utf-8", errors="ignore") as fh:
@@ -655,7 +612,6 @@ def _code_files(label: str, exts, filenames):
 
 
 def _prune_dir(name: str, scan_mode: str) -> bool:
-    """Folders no unanalysed-code check walks into."""
     return (name.startswith(".") or name in _PACKAGE_SKIP_DIRS
             or bool(app_inventory.NON_PRODUCT_DIR_RE.match(name))
             or name.endswith((".xcodeproj", ".xcworkspace"))
@@ -663,12 +619,7 @@ def _prune_dir(name: str, scan_mode: str) -> bool:
 
 
 def _unanalysed_package_roots(target_path: str, scan_mode: str, plan) -> Dict[str, List[str]]:
-    """{language: {package root: {folders holding its code}}}, absolute, for
-    the package roots of the scanned project (another app's folders left to
-    that app's note) whose language no pass of this scan analyses. A manifest
-    without code of its language (a workspace file, a tooling package.json)
-    is not a package, nor is a tooling Gemfile / requirements.txt /
-    pyproject.toml, nor scripts in a tooling folder."""
+    """{language: {package folder: {folders holding its code}}} for the languages this scan does not read."""
     modes = {scan_mode} | {m for m, _d in (plan or {}).get("parts", [])}
     langs = [lang for lang in _PACKAGE_LANGUAGES if not modes & set(lang[4])]
     if not langs:
@@ -701,7 +652,6 @@ def _unanalysed_package_roots(target_path: str, scan_mode: str, plan) -> Dict[st
         found: Dict[str, set] = {}
         roots = candidates[label]
         for d in code_dirs[label]:
-            # the nearest package root of this language holding the code
             cur = d
             while True:
                 if cur in roots:
@@ -715,7 +665,6 @@ def _unanalysed_package_roots(target_path: str, scan_mode: str, plan) -> Dict[st
             first = os.path.relpath(d, cur).split(os.sep)[0]
             if only_in and (d == cur or first not in only_in):
                 continue
-            # where the code is: the package folder itself, or its top folders holding code
             found.setdefault(cur, set()).add(cur if d == cur else os.path.join(cur, first))
         if found:
             out[label] = found
@@ -747,14 +696,17 @@ def _unanalysed_package_notes(target_path, scan_mode, plan, covers_android, cove
                 if covers_android and covers_ios:
                     notes.append(
                         f"Dart/Flutter code{where} (pubspec.yaml and lib/*.dart) is present but was "
-                        "NOT scanned - Narvy has no Dart source analyzer. The native android/ and "
+                        "NOT scanned, apart from known secret formats - Narvy has no Dart source analyzer. The native android/ and "
                         "ios/ shells of the app were scanned."
                     )
                 else:
                     notes.append(
                         f"Dart/Flutter code{where} (pubspec.yaml and lib/*.dart) is present but was "
-                        "NOT scanned - only the native shell was. Narvy has no Dart source analyzer; "
-                        "scan the native android/ and ios/ shells separately for now."
+                        "NOT scanned, apart from known secret formats - only the native shell was. "
+                        "Narvy has no Dart source analyzer." + "".join(
+                            _how_to_scan(os.path.join(app_dir, sub), app_inventory.KIND_OK, sub,
+                                         _where(target_path, os.path.join(app_dir, sub)))
+                            for sub, covered in (("android", covers_android), ("ios", covers_ios)) if not covered)
                     )
             if rest:
                 notes.append(
@@ -763,20 +715,17 @@ def _unanalysed_package_notes(target_path, scan_mode, plan, covers_android, cove
                 )
             continue
         if label == "JavaScript/TypeScript":
-            # The scanned folder's own package.json has its note above.
             dirs = [d for d in dirs if d != root]
             if not dirs:
                 continue
-        # A package below the scanned folder is named by its folder; one at the
-        # scanned folder's root by the folders holding its code.
         where = _listing(sorted({_where(target_path, c) for d in dirs
                                  for c in (by_root[d] if d == root else (d,))}))
         nested = [d for d in dirs if d != root]
         how = ""
-        if len(nested) == 1:
-            how = f" Scan it with `narvy scan {os.path.join(target_path, os.path.relpath(nested[0], root))}`."
-        elif nested:
-            how = " Scan each folder with `narvy scan <folder>`."
+        if nested and len(nested) == len(dirs) and all(
+                _how_to_scan(d, {"web-source": ("web",)}, "web") for d in nested):
+            how = (" Run `narvy scan` on that folder to analyse it." if len(nested) == 1 else
+                   " Run `narvy scan` on each of these folders to analyse them.")
         notes.append(
             f"{label} code in {where} is present but was NOT scanned - this "
             f"{_MODE_LABEL.get(scan_mode, scan_mode)} scan does not analyse {label}.{how}"
@@ -784,10 +733,28 @@ def _unanalysed_package_notes(target_path, scan_mode, plan, covers_android, cove
     return notes
 
 
+def _artifact_name(target_path):
+    """The path as given, never an absolute one."""
+    if not os.path.isabs(target_path):
+        return target_path
+    rel = os.path.relpath(target_path, os.getcwd()) if os.path.splitdrive(target_path)[0] == \
+        os.path.splitdrive(os.getcwd())[0] else ".."
+    return os.path.basename(target_path) if rel.split(os.sep)[0] == ".." else rel.replace(os.sep, "/")
+
+
+def _how_to_scan(d, kinds, kind, where="that folder"):
+    '''"" when `narvy scan` cannot scan it alone.'''
+    if not os.path.isdir(d):
+        return ""
+    try:
+        mode = _detect_scan_mode(d)
+    except UnsupportedScanTarget:
+        return ""
+    return f" Run `narvy scan` on {where} to analyse it." if kind in kinds.get(mode, ()) else ""
+
+
 def _with_unanalysed_code(structural, notes):
-    """The structural coverage of a source scan that left code unanalysed (a
-    language with no analyzer, a tree this mode does not cover): "partial",
-    with the lines. A worse status (not_run, incomplete) is kept."""
+    '''"partial" with the lines, unless the status is already worse.'''
     if not notes or not structural:
         return structural
     out = dict(structural)
@@ -800,11 +767,7 @@ def _with_unanalysed_code(structural, notes):
 
 
 def _uncovered_surface_notes(target_path: str, scan_mode: str, app_plan=None) -> List[str]:
-    """Notes for code surfaces in a hybrid repo that the chosen scan mode does not cover.
-
-    ``app_plan`` (app_inventory.one_app_plan): the native shells it analyses as
-    parts of the app are covered; a shell that belongs to another app of the
-    repo has that app's own note instead."""
+    """Code of a hybrid project that this scan does not cover."""
     if not os.path.isdir(target_path):
         return []
     notes: List[str] = []
@@ -818,53 +781,47 @@ def _uncovered_surface_notes(target_path: str, scan_mode: str, app_plan=None) ->
     def _other_apps(sub):
         return app_inventory.in_other_app(sub, target_path, plan)
 
-    # JS/TS primary code (RN / Capacitor): root package.json + JS outside native shells.
+    def _how(sub, kind):
+        return _how_to_scan(os.path.join(target_path, sub), app_inventory.KIND_OK, kind, f"{sub.replace(os.sep, '/')}/")
+
     if not covers_js and os.path.isfile(os.path.join(target_path, "package.json")) \
        and _has_product_code(target_path, scan_mode, "JavaScript/TypeScript", _JS_CODE_EXTS,
                              skip=_HYBRID_SKIP_DIRS):
         notes.append(
             "JavaScript/TypeScript code (a root package.json and .js/.ts files) is "
-            "present but was NOT scanned - only the native shell was. Scan it with "
-            "`narvy scan <dir>/src` (or the JS/TS subdirectory)."
+            "present but was NOT scanned - only the native shell was." + _how("src", "web")
         )
-    # Packages whose language this scan does not analyse (Dart in every mode,
-    # Rust / Go / Python... in an Android or iOS scan), at any depth.
     notes += _unanalysed_package_notes(target_path, scan_mode, plan, covers_android, covers_ios)
-    # An ios/ tree not covered by an Android/web scan. Fall back to a tree-wide
-    # check for a hybrid whose native code is scattered (e.g. Expo modules/x/ios).
     if not covers_ios and not _other_apps("ios"):
         if _subdir_has(target_path, "ios", (".swift", ".m", ".mm"), ("Info.plist",)):
             notes.append(
                 "An ios/ project tree is present but was NOT scanned - this scan covered "
-                "a different surface. Scan it with `narvy scan <dir>/ios`."
+                "a different surface." + _how("ios", "ios")
             )
         elif scan_mode == "web-source" and not other_kinds & {"ios", "hybrid", "kmp"} \
                 and _looks_like_ios_source_dir(target_path):
             ios_dir = _first_dir_with(target_path, _IOS_SOURCE_CODE_EXTS)
-            where = (f"`narvy scan {os.path.join(target_path, ios_dir)}`"
-                     if ios_dir else "`narvy scan <path>` on its directory")
             notes.append(
                 "Native iOS code (Swift/Obj-C files) is present in this repo without an "
                 "Xcode project or Package.swift, so it was NOT scanned - only the "
-                f"web/backend source surface was. Scan it with {where}."
+                "web/backend source surface was." + (_how(ios_dir, "ios") if ios_dir else "")
             )
-    # An android/ tree not covered by an iOS/web scan, with the same fallback.
     if not covers_android and not _other_apps("android"):
         if _subdir_has(target_path, "android", (".java", ".kt"),
                        ("AndroidManifest.xml", "build.gradle")):
             notes.append(
                 "An android/ project tree is present but was NOT scanned - this scan "
-                "covered a different surface. Scan it with `narvy scan <dir>/android`."
+                "covered a different surface." + _how("android", "android")
             )
         elif scan_mode == "web-source" and not other_kinds & {"android", "hybrid", "kmp"} \
                 and _looks_like_android_source_dir(target_path):
             notes.append(
                 "Native Android code (AndroidManifest.xml / *.kt / *.java) is present "
-                "in this repo but was NOT scanned - only the web/backend source surface was. Scan "
-                "each native module or the android/ shell separately with `narvy scan <path>`."
+                "in this repo but was NOT scanned - only the web/backend source surface was."
+                + (" Run `narvy scan` on the folder of a native module to analyse it."
+                   if _has_android_gradle_marker(target_path) else "")
             )
-    # The CLI has no C/C++ rules in any scan mode (web, Android JNI, iOS). Without this
-    # note a C/C++-heavy repo with one Python helper script reports "clean".
+    # There are no C/C++ rules: say it.
     if _has_product_code(target_path, scan_mode, "C/C++", _C_CPP_CODE_EXTS, skip=_C_SKIP_DIRS,
                          stub_bytes=_C_STUB_MAX_BYTES):
         notes.append(
@@ -876,7 +833,6 @@ def _uncovered_surface_notes(target_path: str, scan_mode: str, app_plan=None) ->
 
 
 def _first_dir_with(target_path: str, exts, max_depth: int = 6):
-    """Shallowest dir holding a file with one of `exts`, skipping vendored dirs, or None."""
     base_depth = target_path.rstrip(os.sep).count(os.sep)
     for root, dirs, files in os.walk(target_path):
         depth = root.rstrip(os.sep).count(os.sep) - base_depth
@@ -898,8 +854,7 @@ _C_SKIP_DIRS = frozenset({
     "__pycache__", ".dart_tool", "third_party", "third-party", "external", "deps",
     "Dependencies",
 })
-# A C file under this size with no code block is a stub (an empty anchor for
-# a module map, a comment), not code.
+# A smaller C file with no code block is a stub.
 _C_STUB_MAX_BYTES = 100
 _C_COMMENT_RE = re.compile(r"//[^\n]*|/\*.*?\*/", re.DOTALL)
 
@@ -917,10 +872,7 @@ def _is_stub(path: str, max_bytes: int) -> bool:
 
 def _has_product_code(target_path: str, scan_mode: str, label: str, exts, skip=(),
                       stub_bytes: int = 0) -> bool:
-    """True if a file of ``exts`` exists in the product folders of the target,
-    at any depth (walk bounded by folder count): vendored, test, fixture and
-    sample folders, desktop builds in a mobile scan and, for script languages,
-    tooling folders and tool config files left out."""
+    """Vendored, test and sample folders do not count."""
     seen = 0
     for _root, dirs, files in os.walk(target_path):
         seen += 1
@@ -935,7 +887,6 @@ def _has_product_code(target_path: str, scan_mode: str, label: str, exts, skip=(
 
 
 def _positive_int(value):
-    """argparse type for an integer >= 1."""
     try:
         ivalue = int(value)
     except (TypeError, ValueError):
@@ -946,7 +897,6 @@ def _positive_int(value):
 
 
 def _absolute_url(url):
-    """Server responses carry site-relative links ('/pricing'); a terminal needs a full URL."""
     url = str(url or "").strip()
     if url.startswith(("http://", "https://")):
         return url
@@ -954,7 +904,6 @@ def _absolute_url(url):
 
 
 def _scan_dashboard_url(data):
-    """Direct link to one scan in the dashboard, from an ingest/analyze response."""
     if not isinstance(data, dict):
         return None
     for key in ("scan_url", "report_url"):
@@ -967,7 +916,6 @@ def _scan_dashboard_url(data):
 
 
 def _print_upgrade_hint(status, data):
-    """On a plan refusal (403) always show where to upgrade, as a full URL."""
     if status != 403:
         return
     url = None
@@ -983,19 +931,16 @@ def _print_upgrade_hint(status, data):
 def _logged_in():
     try:
         creds = auth.load_credentials()
-    except Exception:  # noqa: BLE001 - unreadable credentials file: logged out
+    except Exception:  # noqa: BLE001
         return False
     return bool(creds and creds.get("token"))
 
 
 def _on_free_tier():
-    """True when the user is on the free tier: not logged in, or logged in on
-    the free / community plan. A token without a known plan (NARVY_TOKEN
-    alone in CI) is not assumed free: the "free rule set" / "paid plan"
-    wording is for free users only."""
+    """A token without a known plan is not assumed free."""
     try:
         creds = auth.load_credentials()
-    except Exception:  # noqa: BLE001 - unreadable credentials file: logged out
+    except Exception:  # noqa: BLE001
         creds = None
     if not creds or not creds.get("token"):
         return True
@@ -1003,24 +948,18 @@ def _on_free_tier():
 
 
 def _format_asset_limit_error(data, tried=None):
-    """Readable message for a 402 asset_limit_exceeded response, else None.
-
-    ``tried``: what this upload was matched on (the server's list when it
-    sends one, else what the CLI sent), so the user sees WHICH app it looked
-    for and how to target an existing one (a GitHub archive folder "x-main"
-    does not match the app "x")."""
+    """Message of a 402 asset_limit_exceeded answer, else None."""
     if not isinstance(data, dict) or data.get("error") != "asset_limit_exceeded":
         return None
     upgrade_url = _absolute_url(data.get("upgrade_url") or "/pricing")
     if tried is None:
-        # Binary upload / cloud ingest: no --app on those commands.
         return (
             "You have reached your asset limit. Free a slot or upgrade at "
             f"{upgrade_url}."
         )
     cur, cap = data.get("current"), data.get("max")
     count = f" ({cur}/{cap})" if cur is not None and cap is not None else ""
-    # A remote URL is never echoed (it may come from a misconfigured checkout).
+    # Never print a remote URL.
     tried = ["its git remote" if str(t).startswith("git remote") else t
              for t in (data.get("tried") or tried or [])]
     lines = [f"Asset limit reached{count}: this scan matched no app on your account, "
@@ -1034,7 +973,6 @@ def _format_asset_limit_error(data, tried=None):
 
 
 def _preflight_output_writable(out_file):
-    """Error string if out_file can't be written, else None. Checked before the scan starts."""
     if os.path.isdir(out_file):
         return f"{out_file} is a directory"
     parent = os.path.dirname(os.path.abspath(out_file)) or "."
@@ -1048,9 +986,7 @@ def _preflight_output_writable(out_file):
 
 
 def _require_valid_token():
-    """Before an --upload scan: exit EXIT_ERROR when not logged in, when the server
-    rejects the token (401/403) or cannot be reached, instead of after a long scan.
-    Any other answer goes on: the upload reports its own error."""
+    """Stops before a long scan when the token is refused."""
     creds = auth.load_credentials()
     if not creds or not creds.get("token"):
         console.print("[bold red]Not logged in.[/bold red] Run `narvy login` first, or set NARVY_TOKEN.")
@@ -1062,7 +998,7 @@ def _require_valid_token():
                       "Run `narvy login` with a current token (narvy.io > Profile > API Credentials).")
         raise SystemExit(EXIT_ERROR)
     if status == 403:
-        # The token is valid; the account cannot use the API (subscription, plan).
+        # The token is valid but its plan has no API access.
         d = data if isinstance(data, dict) else {}
         reason = d.get("message") or d.get("error") or "the account cannot upload with its current plan"
         console.print(f"[bold red]Upload refused by {uploader.server_host()} (HTTP 403):[/bold red] "
@@ -1078,7 +1014,7 @@ def _require_valid_token():
 def cmd_login(args):
     token = args.token
     if not token:
-        # Piped stdin (echo TOKEN | narvy login) must work; only a real terminal gets the getpass prompt.
+        # echo TOKEN | narvy login must work.
         try:
             stdin_is_tty = bool(sys.stdin) and sys.stdin.isatty()
         except (ValueError, OSError):
@@ -1116,7 +1052,6 @@ def cmd_logout(args):
 
 
 def cmd_scans(args):
-    """List recent scans on the logged-in account."""
     creds = auth.load_credentials()
     if not creds:
         console.print("[bold red]Not logged in.[/bold red] Run `narvy login` first.")
@@ -1181,7 +1116,6 @@ def cmd_scans(args):
 
 def _run_local_scan(apk_path, max_mem, override_config=None, force=False,
                     native_apk_path=None, extra_dex_inputs=None):
-    """Android binary scan. Extra APKs go through the same decompiler run."""
     if native_apk_path is None:
         native_apk_path = apk_path
     decompile_error = None
@@ -1190,8 +1124,7 @@ def _run_local_scan(apk_path, max_mem, override_config=None, force=False,
     with scan_progress() as progress:
         task1 = progress.add_task("[green]Decompiling APK...", total=1)
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as temp_dir:
-            # Long, resolved spelling (no 8.3 RUNNER~1, no symlink) for decompiler, our
-            # relpaths and the engine's path filters alike.
+            # Long path, no symlink: every tool must see the same one.
             temp_dir = canonical_path(temp_dir)
             def _heap_notify(level, text):
                 style = "yellow" if level == "warning" else "dim"
@@ -1202,28 +1135,26 @@ def _run_local_scan(apk_path, max_mem, override_config=None, force=False,
                                                 notify=_heap_notify)
             code_skipped = None
             if not ok and _decompiler.LAST_FAILURE_KIND == "tool_missing_offline":
-                # --offline and decompiler/Java missing: no download. The passes that read the
-                # raw APK (dependencies, native libraries) still run; code analysis is
-                # reported not run (INCOMPLETE, exit 2 with --fail-on).
+                # Offline without the decompiler: the checks that need no code still run.
                 progress.update(task1, completed=1, description="[yellow]Decompilation skipped (--offline).")
                 console.print(f"[bold yellow]Code analysis NOT RUN: {rich_escape(decompile_error)}[/bold yellow]")
                 code_skipped = decompile_error
             elif not ok:
                 progress.update(task1, completed=1, description="[red]Decompilation Failed.")
                 progress.stop()
-                # Progress owns the cursor: printing before stop() mangles this.
-                # Escaped: the message carries raw decompiler output, which can hold [brackets].
+                # Stop the progress line before printing.
                 console.print(f"\n[bold red]{rich_escape(decompile_error)}[/bold red]\n")
                 return None
             else:
                 progress.update(task1, completed=1, description="[green]Decompilation Complete.")
             if _decompiler.LAST_HEAP_NOTE:
                 console.print(f"[dim]{rich_escape(_decompiler.LAST_HEAP_NOTE)}[/dim]")
+            pass_gaps = ([("the methods the decompiler left as low-level code", _decompiler.LAST_PARTIAL_NOTE)]
+                         if ok and _decompiler.LAST_PARTIAL_NOTE else [])
 
             rules = []
             rules_run = {}
             all_findings = []
-            # The decoded manifest's package attribute (None when decompiler did not run).
             package_id = detect_own_package(temp_dir)
             if code_skipped is None:
                 task2 = progress.add_task("[cyan]Analyzing files...", total=None)
@@ -1278,7 +1209,6 @@ def _run_local_scan(apk_path, max_mem, override_config=None, force=False,
                     progress.update(task2, advance=1)
                 progress.update(task2, description="[green]Analysis Complete.")
 
-                # Engine takes a directory plus exclude globs, not a file list.
                 if code_engine.is_available():
                     console.print("[dim]Running deep structural analysis (AST-aware, taint-tracking) - can take several minutes on larger apps, this is normal, don't interrupt.[/dim]")
                     task3 = progress.add_task("[cyan]Deep structural analysis...", total=None)
@@ -1299,7 +1229,6 @@ def _run_local_scan(apk_path, max_mem, override_config=None, force=False,
                         "engine not found - install with `pip install --force-reinstall narvy-cli` for deeper "
                         "structural detection. Continuing with regex rules only.")) + "[/dim]")
 
-            # Runs against the raw zip at apk_path, not the decompiled temp_dir.
             _print_sca_egress()
             try:
                 sca_findings, sca_rule_defs, sca_stats = sca_android_deps.scan(apk_path)
@@ -1330,24 +1259,27 @@ def _run_local_scan(apk_path, max_mem, override_config=None, force=False,
                     rules_run["native"] = native_hardening.RULE_COUNT
                     _dart_libs = nh_stats.get("dart_aot_libs") or []
                     _dart_note = (
-                        f"; {len(_dart_libs)} of the app-owned is its Dart code compiled "
-                        f"ahead of time, checked for PIE/RPATH only" if _dart_libs else "")
+                        f"; {len(_dart_libs)} of them is the app's Dart code compiled "
+                        f"ahead of time, checked for NX/PIE/RPATH only" if _dart_libs else "")
                     console.print(
                         f"[dim]Native hardening: checked {nh_stats['libs_analyzed']} native "
                         f"librar{'y' if nh_stats['libs_analyzed'] == 1 else 'ies'} "
-                        f"({nh_stats['own_libs_analyzed']} app-owned, "
+                        f"({nh_stats['own_libs_analyzed']} from the app or one of its dependencies, "
                         f"{nh_stats['vendor_libs_analyzed']} known third-party/bundled"
                         f"{_dart_note}) on "
                         f"{nh_stats['arch_analyzed']}, found {nh_stats['findings']} hardening "
                         f"gap(s).[/dim]"
                     )
                 elif not nh_stats["binparse_available"]:
-                    console.print("[dim]Native hardening check skipped (binary parser not installed).[/dim]")
+                    pass_gaps.append(("the native library check",
+                                      "Native hardening check skipped (binary parser not installed)."))
+                    console.print(f"[dim]{pass_gaps[-1][1]}[/dim]")
             except Exception as e:
-                console.print(f"[dim]Native hardening check failed (continuing without it): {e}[/dim]")
-    meta = {"sca_coverage": sca_cov, "rules_run": rules_run, "package_id": package_id}
-    # Flutter Dart AOT / React Native bundles: not decompiled, so the app's
-    # main code is not covered (structural coverage "partial", one line each).
+                pass_gaps.append(("the native library check",
+                                  f"Native hardening check failed (continuing without it): {e}"))
+                console.print(f"[dim]{rich_escape(pass_gaps[-1][1])}[/dim]")
+    meta = {"sca_coverage": sca_cov, "rules_run": rules_run, "package_id": package_id,
+            "pass_gaps": pass_gaps}
     _bundles = compiled_bundle.detect_android([apk_path, native_apk_path])
     if _bundles:
         compiled_bundle.apply_strings_only(all_findings, _bundles)
@@ -1371,13 +1303,12 @@ _SCA_NOT_APPLICABLE = {
 
 
 def _sca_not_applicable(stats, kind):
-    """Say SCA had nothing to check instead of printing '0 CVEs'. True if printed."""
     detected = stats.get("unique_dependencies_detected")
     if detected is None:
         detected = stats.get("total_dependencies_detected")
     if detected is None:
         detected = stats.get("unique_dependencies_checked", 0)
-    if detected or stats.get("vulndb_unreachable"):
+    if detected or stats.get("vulndb_unreachable") or stats.get("dependencies_without_version"):
         return False
     console.print(f"[dim]{_SCA_NOT_APPLICABLE[kind]}[/dim]")
     return True
@@ -1387,11 +1318,6 @@ _STRUCTURAL_MODES = ("android", "android-bundle", "android-source", "ios-source"
 
 
 def _structural_coverage(scan_mode):
-    """Machine-readable state of the deep structural pass, for JSON/SARIF.
-
-    Without it a JSON consumer saw complete-looking results after a timed-out
-    or skipped structural pass (the console said INCOMPLETE, the file did not).
-    """
     if scan_mode not in _STRUCTURAL_MODES:
         return None
     if not code_engine.is_available():
@@ -1403,23 +1329,24 @@ def _structural_coverage(scan_mode):
 
 
 def _sca_result_line(stats, noun="dependencies"):
-    """The one-line SCA result. When lookups failed it must not read "found 0 known CVE(s)"."""
+    """Failed lookups must not read as 0 known CVE."""
     checked = stats.get("unique_dependencies_checked", 0)
     if stats.get("vulndb_unreachable"):
         return (f"[dim]SCA: {checked} unique {noun} found; the vulnerability lookup failed "
                 f"for some or all of them, so their CVE status is UNKNOWN (see the SCA note "
                 f"at the end).[/dim]")
-    # One count and one label with the end-of-scan sentence ("matched N known
-    # advisory(ies)"): distinct advisory ids, not package-version hits (a run
-    # printed "127 CVE(s)" here and "109 advisories" at the end).
+    # Advisory ids, not package versions.
     found = stats.get("advisories_found", stats.get("cves_found", 0))
-    return (f"[dim]SCA: checked {checked} unique {noun}, found {found} "
+    dev = stats.get("vulnerable_dev_only", 0)
+    left = len(stats.get("dependencies_without_version") or [])
+    total = f" of {checked + left}" if left else ""
+    return (f"[dim]SCA: checked {checked}{total} unique {noun}, found {found} "
             f"known advisory(ies) across {stats.get('vulnerable_dependencies', 0)} "
-            f"{'framework(s)' if noun.startswith('embedded') else 'dependency(ies)'}.[/dim]")
+            f"{'framework(s)' if noun.startswith('embedded') else 'dependency(ies)'}"
+            f"{f', {dev} of them needed for development or build only' if dev else ''}.[/dim]")
 
 
 def _sca_coverage(stats):
-    """SCA coverage flag for machine output: 'complete', or 'partial' when a rate limit truncated the dependency queries."""
     detected = stats.get("unique_dependencies_detected")
     if detected is None:
         detected = stats.get("total_dependencies_detected")
@@ -1429,30 +1356,27 @@ def _sca_coverage(stats):
     reasons = []
     if stats.get("dependencies_capped"):
         reasons.append("vulndb_dependency_cap")
-    # A manifest whose deps never reached the vulnerability database (e.g. Gemfile without a lock)
-    # means 'partial', not 'complete'.
     unparsed = stats.get("unparsed_manifests") or []
     if unparsed:
         reasons.append("unparsed_manifest")
-    # A vulnerability database outage / cold cache means "0 CVEs" is UNKNOWN, not clean: degrade, don't pass.
+    no_version = stats.get("dependencies_without_version") or []
+    if no_version:
+        reasons.append("version_unknown")
+        detected += len(no_version)
+    # Without an answer, 0 CVE is not a clean result.
     unreachable = bool(stats.get("vulndb_unreachable"))
     if unreachable:
         reasons.append("vulndb_unreachable")
-    # Deps in an ecosystem the vulnerability database does not carry were never sent.
     if stats.get("vulndb_unsupported_ecosystem"):
         reasons.append("ecosystem_not_covered")
-    # iOS deps with no known repo URL: only a bare-name lookup ran.
     if stats.get("dependencies_unmapped"):
         reasons.append("no_swifturl_mapping")
-    # Answers served from an expired local cache while the database was unavailable.
     if stats.get("vulndb_stale_cache_served"):
         reasons.append("vulndb_stale_cache")
-    # Zero resolved deps is never 'complete': it usually means a manifest
-    # format we don't parse yet.
+    # Files found but no dependency read: never complete.
     if not detected and not unreachable and not reasons:
         status = "none"
     else:
-        # The vulnerability database missing, failing or stale: degraded.
         db_degraded = unreachable or bool(stats.get("vulndb_stale_cache_served"))
         status = "degraded" if db_degraded else ("partial" if reasons else "complete")
     cov = {
@@ -1461,13 +1385,16 @@ def _sca_coverage(stats):
         "dependencies_checked": checked,
     }
     if status == "none":
-        # Not a clean bill: there was nothing this pass could check.
         cov["applicable"] = False
         cov["note"] = "no dependency with a resolvable version was found; nothing was checked"
     if reasons:
         cov["degraded_reasons"] = reasons
     if unparsed:
         cov["unparsed_manifests"] = unparsed
+    if no_version:
+        cov["dependencies_not_checked"] = list(no_version)
+        # Only those with a published advisory, when it is known.
+        cov["not_checked_with_advisories"] = list(stats.get("not_checked_with_advisories", no_version))
     if stats.get("vulndb_dependencies_unresolved"):
         cov["dependencies_unresolved"] = stats["vulndb_dependencies_unresolved"]
     unverified = (stats.get("vulndb_unsupported_ecosystem") or 0) + (stats.get("dependencies_unmapped") or 0)
@@ -1481,7 +1408,6 @@ def _sca_coverage(stats):
 
 
 def _sca_failed_coverage(exc):
-    """The dependency check raised: report it degraded (never clean, --fail-on exits 2)."""
     console.print(f"[bold yellow]SCA dependency check stopped with an error: {rich_escape(str(exc))}. "
                   f"Its CVE results are UNKNOWN, not clean.[/bold yellow]")
     return {
@@ -1498,7 +1424,6 @@ def _sca_notify(msg):
 
 
 def _configure_vulndb(args):
-    """Local vulnerability database by default; --vulndb-api restores the network lookup."""
     use_api = bool(getattr(args, "vulndb_api", False))
     offline = bool(getattr(args, "offline", False))
     if offline and (getattr(args, "upload", False) or getattr(args, "upload_binary", False)):
@@ -1514,7 +1439,6 @@ def _configure_vulndb(args):
 
 
 def _print_sca_egress():
-    """Say where the dependency check sends data, and that it is names + versions only."""
     try:
         url = sca_vulndb.get_default_client().api_url
     except Exception:
@@ -1545,8 +1469,7 @@ _SCA_DB_ERROR_TEXT = {
 
 
 def _db_update_command(ecosystems):
-    """The exact `narvy db update` command that refreshes these ecosystems.
-    Without a name it would only refresh what is already cached."""
+    """The `narvy db update` command that refreshes these ecosystems."""
     ecos = [e for e in (ecosystems or []) if e in sca_vulndb_localdb.ECOSYSTEMS]
     if not ecos:
         return "narvy db update --all"
@@ -1554,7 +1477,6 @@ def _db_update_command(ecosystems):
 
 
 def _sca_db_problem(sca_cov):
-    """(host, human reason) for the vulnerability database behind an incomplete SCA."""
     db = (sca_cov or {}).get("vulnerability_db") or {}
     host = db.get("endpoint_host") or "the vulnerability database"
     err = db.get("last_error") or ""
@@ -1566,7 +1488,7 @@ def _sca_db_problem(sca_cov):
 
 
 def _run_ios_source_scan(source_dir):
-    """None on hard failure, else (findings, rule_defs, meta)."""
+    """None on failure, else (findings, rule_defs, meta)."""
     with scan_progress() as progress:
         task = progress.add_task("[cyan]Scanning Swift/Objective-C source...", total=None)
         result = ios_source_analyzer.analyze_source(source_dir)
@@ -1602,7 +1524,7 @@ def _run_ios_source_scan(source_dir):
 
 
 def _run_android_source_scan(source_dir, override_config=None):
-    """None on hard failure, else (findings, rule_defs). No decompile step."""
+    """None on failure, else (findings, rule_defs)."""
     with scan_progress() as progress:
         task = progress.add_task("[cyan]Scanning Android Gradle/Java/Kotlin source...", total=None)
         result = android_source_analyzer.analyze_source(source_dir, override_config=override_config)
@@ -1657,7 +1579,7 @@ def _run_android_source_scan(source_dir, override_config=None):
 
 
 def _run_web_source_scan(source_dir):
-    """None on hard failure, else (findings, rule_defs)."""
+    """None on failure, else (findings, rule_defs)."""
     with scan_progress() as progress:
         task = progress.add_task(
             f"[cyan]Scanning web/backend source "
@@ -1706,11 +1628,12 @@ def _run_web_source_scan(source_dir):
         sca_cov = _sca_failed_coverage(e)
 
     return result["findings"], result["rule_defs"], {"sca_coverage": sca_cov,
-                                                     "rules_run": result.get("rules_run") or {}}
+                                                     "rules_run": result.get("rules_run") or {},
+                                                     "pass_gaps": result.get("coverage_gaps") or []}
 
 
 def _run_ios_binary_scan(ipa_path, override_config=None):
-    """(findings, rule_defs, meta) or None on hard failure. meta has {"encrypted": bool}."""
+    """None on failure, else (findings, rule_defs, meta)."""
     with scan_progress() as progress:
         task = progress.add_task("[cyan]Extracting and analyzing Mach-O binary...", total=None)
         result = ios_binary_analyzer.analyze_ipa(ipa_path, override_config=override_config)
@@ -1725,7 +1648,7 @@ def _run_ios_binary_scan(ipa_path, override_config=None):
     for note in result["notes"]:
         console.print(f"[dim]{rich_escape(note)}[/dim]")
 
-    # Embedded-framework SCA works even on a FairPlay-encrypted IPA.
+    # Works on an encrypted IPA too.
     console.print("[dim]Checking embedded frameworks for known CVEs (SCA)...[/dim]")
     _print_sca_egress()
     sca_cov = None
@@ -1741,7 +1664,7 @@ def _run_ios_binary_scan(ipa_path, override_config=None):
 
     meta = {"encrypted": bool(result.get("encrypted")), "sca_coverage": sca_cov,
             "rules_run": {"binary": len(ios_binary_analyzer.all_rule_defs())},
-            "package_id": result.get("bundle_id")}
+            "package_id": result.get("bundle_id"), "pass_gaps": result.get("coverage_gaps") or []}
     _bundles = compiled_bundle.detect_ios(ipa_path)
     if _bundles:
         compiled_bundle.apply_strings_only(result["findings"], _bundles)
@@ -1750,7 +1673,7 @@ def _run_ios_binary_scan(ipa_path, override_config=None):
 
 
 def _run_split_bundle_scan(bundle_path, max_mem, override_config=None, force=False):
-    """Unpack a .apkm/.xapk/.apks and hand the members to _run_local_scan. None on hard failure, else (findings, rule_defs)."""
+    """None on failure, else (findings, rule_defs)."""
     tmp_dir = tempfile.mkdtemp(prefix="narvy-bundle-")
     try:
         try:
@@ -1760,7 +1683,7 @@ def _run_split_bundle_scan(bundle_path, max_mem, override_config=None, force=Fal
             return None
 
         for style, text in split_bundle.summary_lines(bundle):
-            # markup=False: rich would otherwise eat bracketed package names.
+            # rich would take [brackets] for markup.
             console.print(text, style=style, markup=False)
 
         return _run_local_scan(
@@ -1782,9 +1705,7 @@ _CONF_STYLE = {"LOW": "dim", "MEDIUM": "white", "HIGH": "bold"}
 
 
 def _finding_location_text(finding: Dict[str, Any]) -> str:
-    """'File:Line', or 'File (symbol)' for binary findings without line info."""
-    # file_path and location_symbol carry attacker-controlled text from the
-    # scanned target: escape before rich parses it as markup.
+    # This text comes from the scanned app: escape it.
     location_symbol = finding.get('location_symbol')
     file_path = rich_escape(str(finding.get('file_path', '')))
     if location_symbol:
@@ -1793,29 +1714,31 @@ def _finding_location_text(finding: Dict[str, Any]) -> str:
 
 
 def _details_text(value: Any) -> str:
-    """Coerce `details` to a string (engine metadata can be a YAML list)."""
     if isinstance(value, list):
         return ", ".join(str(v).strip() for v in value if v)
     return str(value or "").strip()
 
 
-def _render_finding_panel(finding: Dict[str, Any]) -> Panel:
-    """One finding: location, description, recommendation and CWE/MASVS refs."""
+def _render_finding_panel(finding: Dict[str, Any], scan_mode: str = "") -> Panel:
     severity = str(finding.get('severity') or 'UNKNOWN').upper()
     sev_style = _SEV_STYLE.get(severity, "white")
     confidence = finding.get('confidence', 'MEDIUM')
     conf_style = _CONF_STYLE.get(confidence, "white")
     details = finding.get('details') or {}
-    # description/recommendation embed raw content from the scanned target.
-    description = rich_escape(_details_text(details.get('description')))
+    description = _details_text(details.get('description'))
+    ios = no_confidence.is_ios(finding.get('file_path'), scan_mode)
+    if ios:
+        description = no_confidence.plain_text(description)
+    description = rich_escape(description)
     recommendation = rich_escape(_details_text(details.get('recommendation')))
     cwe = rich_escape(_details_text(details.get('cwe')))
     masvs = rich_escape(_details_text(details.get('masvs')))
 
     lines = [
         f"[dim]Location:[/dim] {_finding_location_text(finding)}",
-        f"[dim]Confidence:[/dim] [{conf_style}]{confidence}[/{conf_style}]",
     ]
+    if not ios:
+        lines.append(f"[dim]Confidence:[/dim] [{conf_style}]{confidence}[/{conf_style}]")
     if description:
         lines.append("")
         lines.append(description)
@@ -1834,8 +1757,8 @@ def _render_finding_panel(finding: Dict[str, Any]) -> Panel:
                  box=rich_box.ROUNDED, padding=(0, 1))
 
 
-def _print_findings_detail(console: Console, all_findings: List[Dict[str, Any]]) -> None:
-    """Per-finding detail, grouped by severity, most severe first."""
+def _print_findings_detail(console: Console, all_findings: List[Dict[str, Any]],
+                           scan_mode: str = "") -> None:
     known_order = ("CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO")
     for severity in known_order:
         group = [f for f in all_findings if str(f.get('severity') or '').upper() == severity]
@@ -1844,16 +1767,15 @@ def _print_findings_detail(console: Console, all_findings: List[Dict[str, Any]])
         sev_style = _SEV_STYLE.get(severity, "white")
         console.print(f"\n[bold {sev_style}]{severity} ({len(group)})[/bold {sev_style}]")
         for finding in group:
-            console.print(_render_finding_panel(finding))
+            console.print(_render_finding_panel(finding, scan_mode))
     leftover = [f for f in all_findings if str(f.get('severity') or '').upper() not in known_order]
     if leftover:
         console.print(f"\n[bold white]OTHER ({len(leftover)})[/bold white]")
         for finding in leftover:
-            console.print(_render_finding_panel(finding))
+            console.print(_render_finding_panel(finding, scan_mode))
 
 
 def _ingest_platform_for_scan_mode(scan_mode: str) -> str:
-    """Map a scan_mode onto the platform value the ingest endpoint expects."""
     if scan_mode.startswith("ios"):
         return "ios"
     if scan_mode.startswith("web"):
@@ -1862,11 +1784,10 @@ def _ingest_platform_for_scan_mode(scan_mode: str) -> str:
 
 
 def _ingest_scan_mode_label(scan_mode: str) -> str:
-    """Send 'android-binary' instead of 'android' so the server doesn't file it as source."""
     return "android-binary" if scan_mode == "android" else scan_mode
 
 
-# Server plan keys -> the names on narvy.io/pricing (website/payment_routes._DISPLAY_NAMES).
+# Plan names of narvy.io/pricing.
 _PLAN_NAMES = {
     "free": "Community", "community": "Community", "solo": "Solo", "starter": "Starter",
     "starter_legacy": "Starter (legacy)", "titan": "Pro", "pro": "Pro", "team": "Pro",
@@ -1876,13 +1797,11 @@ _PLAN_NAMES = {
 
 
 def _plan_name(plan):
-    """User-facing plan name ('Pro', not 'titan'); an unknown key is shown capitalized."""
     key = str(plan or "").strip()
     return _PLAN_NAMES.get(key.lower(), key[:1].upper() + key[1:])
 
 
 def _server_and_account(creds):
-    """'narvy.io (you@example.com, Starter)'; NARVY_TOKEN alone carries no email or plan."""
     parts = [p for p in ((creds or {}).get("email"), _plan_name((creds or {}).get("plan"))) if p]
     host = uploader.server_host()
     return f"{host} ({', '.join(parts)})" if parts else host
@@ -1892,8 +1811,7 @@ def _upload_failed_label(status):
     return f"Upload to {uploader.server_host()} failed ({f'HTTP {status}' if status else 'no response'}):"
 
 
-# The ingest's app_matched_by -> what the upload line says. An unknown value
-# or none gets no qualifier: never "new app" unless the server says "new".
+# An unknown value prints nothing.
 _APP_MATCH_LABELS = {
     "new": "new app",
     "app": "matched by --app",
@@ -1916,8 +1834,7 @@ _PACKAGE_ID_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.\-]{0,199}$")
 
 
 def _ingest_package_id(scan_mode, package_id):
-    """The package / bundle id to send, or None. Binary scans only, dotted ids only
-    (the server's clean_package_id shape): never a source scan, never a placeholder."""
+    """Binary scans only, and only an id with a dot."""
     if scan_mode not in _BINARY_SCAN_MODES or not isinstance(package_id, str):
         return None
     pkg = package_id.strip()
@@ -1930,25 +1847,31 @@ _SCA_COVERAGE_WORDS = ("complete", "partial", "degraded", "none")
 
 
 def _sca_coverage_word(scan_meta):
-    """The dependency check's coverage as one word for the ingest summary.
-
-    complete: the vulnerability database answered, every manifest was parsed
-    and every dependency with a version was looked up; partial: some were not
-    (unparsed manifest, query cap, unsupported ecosystem); degraded: the
-    database was missing, stale or failing, or the check stopped on an error;
-    none: no dependency to check (or the check did not run). The platform
-    closes dependency rows only on 'complete' (security_task._sca_coverage_complete)."""
+    """complete, partial, degraded or none. Only "complete" closes old alerts."""
     cov = (scan_meta or {}).get("sca_coverage")
     status = cov.get("status") if isinstance(cov, dict) else cov
     status = str(status or "").strip().lower()
+    # "complete" would close the alerts of a library that has no version here.
+    if (status == "partial" and isinstance(cov, dict) and cov.get("degraded_reasons") == ["version_unknown"]
+            and cov.get("dependencies_checked") and not cov.get("not_checked_with_advisories", True)):
+        status = "complete"
     return status if status in _SCA_COVERAGE_WORDS else "none"
 
 
+def _type_mismatch_message(data, server):
+    names = {"android": "Android", "ios": "iOS"}
+    held, sent = (names.get(str(data.get(k) or ""), str(data.get(k) or "another"))
+                  for k in ("app_type", "upload_type"))
+    app_id = f" (app ID {data['app_id']})" if data.get("app_id") is not None else ""
+    return (f"Nothing uploaded: on {server}, the app \"{data.get('app_name') or ''}\"{app_id} holds a project of "
+            f"type {held}, and this scan is of type {sent}.",
+            "Rerun with --on-type-mismatch new to keep them apart (a new app beside it), or "
+            "--on-type-mismatch replace if it is the same project and must go on in that app.")
+
+
 def _submit_results_ingest(all_findings, scan_mode, target_path, app=None, package_id=None,
-                           sca_coverage=None):
-    """POST results to /api/v1/ingest. Exits with EXIT_ERROR on any failure.
-    ``app``: --app (name or app ID) of an existing app to file the scan under.
-    ``package_id``: the scanned binary's package / bundle id (binary modes only)."""
+                           sca_coverage=None, on_type_mismatch=None):
+    """Exits with EXIT_ERROR on any failure. ``app``: name or ID of an existing app."""
     creds = auth.load_credentials()
     if not creds:
         console.print("[bold red]Not logged in.[/bold red] Run `narvy login` first, or drop --upload for a local-only scan.")
@@ -1960,14 +1883,13 @@ def _submit_results_ingest(all_findings, scan_mode, target_path, app=None, packa
 
     from narvy.repo_identity import git_identity, repo_name
     git_remote, git_branch = (None, None) if app else git_identity(target_path)
-    # A checkout root with a remote: the repo name, not the runner's clone dir.
+    # The repository name, not the folder of the CI runner.
     app_name = repo_name(git_remote) or app_name
     tried = ([f"app {app}"] if app else
              (["git remote"] if git_remote else []) + [f'name "{app_name}"'])
 
     console.print(
-        f"[cyan]Uploading {len(all_findings)} finding(s) to {rich_escape(_server_and_account(creds))} "
-        f"for server-side curation...[/cyan]"
+        f"[cyan]Uploading {len(all_findings)} finding(s) to {rich_escape(_server_and_account(creds))}...[/cyan]"
     )
     try:
         status, data = uploader.ingest_results(
@@ -1976,6 +1898,7 @@ def _submit_results_ingest(all_findings, scan_mode, target_path, app=None, packa
             app=app, git_remote=git_remote, git_branch=git_branch,
             package_id=_ingest_package_id(scan_mode, package_id),
             sca_coverage=sca_coverage,
+            **({"on_type_mismatch": on_type_mismatch} if on_type_mismatch else {}),
         )
     except Exception as e:
         console.print(f"[bold red]Upload to {uploader.server_host()} failed:[/bold red] {e}")
@@ -1995,6 +1918,10 @@ def _submit_results_ingest(all_findings, scan_mode, target_path, app=None, packa
             console.print(f"[bold red]--app {rich_escape(str(app))} matches several apps:[/bold red] "
                           f"{rich_escape(ids)}. Pass the app ID instead.")
             raise SystemExit(EXIT_BAD_TARGET)
+        if status == 409 and isinstance(data, dict) and data.get("error") == "app_type_mismatch":
+            what, how = _type_mismatch_message(data, uploader.server_host())
+            console.print(f"[bold red]{rich_escape(what)}[/bold red] {rich_escape(how)}")
+            raise SystemExit(EXIT_BAD_TARGET)
         error_msg = data.get("error") or data if isinstance(data, dict) else data
         console.print(f"[bold red]{_upload_failed_label(status)}[/bold red] {error_msg}")
         if isinstance(data, dict) and data.get("message"):
@@ -2003,32 +1930,24 @@ def _submit_results_ingest(all_findings, scan_mode, target_path, app=None, packa
         raise SystemExit(EXIT_ERROR)
 
     scan_id = data.get("scan_id")
-    received = data.get("cli_findings_received", len(all_findings))
-    normalized = data.get("normalized", "?")
-    total_detected = data.get("total_detected", "?")
-    actionable = data.get("actionable", "?")
-    hidden = data.get("hidden", "?")
+    shown = data.get("actionable", data.get("total_detected"))
     dropped = data.get("dropped", 0)
 
     console.print(f"[bold green]Results uploaded.[/bold green] scan_id={scan_id}")
     if data.get("app_id") is not None:
         _label = _app_match_label(data.get("app_matched_by"))
         if str(data.get("app_matched_by") or "").strip().lower() == "reactivated":
-            # The App had been removed in Narvy and this scan brought it
-            # back; app_matched_on says how it was found.
+            # The app had been removed and this scan brought it back.
             _on = _app_match_label(data.get("app_matched_on"))
             if _on and _on != _label and _on != "new app":
                 _label = f"{_label}, {_on}"
         console.print(f"[dim]App ID {data.get('app_id')}{f' ({_label})' if _label else ''}.[/dim]")
-    console.print(
-        f"[dim]CLI detected {received} -> Narvy cloud curated: {total_detected} distinct "
-        f"after dedup, {actionable} actionable, {hidden} hidden by default on the dashboard.[/dim]"
-    )
+    if shown is not None:
+        console.print(f"[dim]narvy.io shows {shown} finding(s).[/dim]")
     if dropped:
         console.print(
-            f"[bold yellow]{dropped} finding(s) were DROPPED server-side during "
-            f"normalization (unidentifiable/malformed) - they are NOT in the "
-            f"dashboard. See the server response for details.[/bold yellow]"
+            f"[bold yellow]{dropped} finding(s) could not be read by narvy.io "
+            f"and are NOT in the dashboard.[/bold yellow]"
         )
         for d in (data.get("dropped_details") or [])[:10]:
             console.print(f"  [yellow]- idx {d.get('index')}: {d.get('reason')}[/yellow]")
@@ -2040,21 +1959,12 @@ def _submit_results_ingest(all_findings, scan_mode, target_path, app=None, packa
     return data
 
 
-# Team triage that keeps a finding out of the build gate (the platform's
-# "dismissed" statuses: tracker false positive / accepted risk / won't fix).
+# Findings your team dismissed do not fail the build.
 _DISMISSED_STATUSES = frozenset({"false_positive", "accepted_risk", "wont_fix"})
 
 
 def _dismissed_indices(data, sent_count):
-    """{index: status} of the submitted findings the team dismissed in Narvy,
-    or None when the response does not say (older server).
-
-    Contract (server side, POST /api/v1/ingest response): ``dismissed`` = a
-    list of {"index": <position in the submitted ``findings`` array>,
-    "status": "false_positive" | "accepted_risk" | "wont_fix"}, present (even
-    empty) whenever the server applied triage. A rolled-up dependency finding
-    lists every submitted index it was built from. Entries out of range or
-    with another status are ignored."""
+    """{index: status} of the findings the team dismissed, None when the server does not say."""
     if not isinstance(data, dict) or not isinstance(data.get("dismissed"), list):
         return None
     out = {}
@@ -2068,19 +1978,16 @@ def _dismissed_indices(data, sent_count):
     return out
 
 
-def _submit_results_by_surface(all_findings, scan_mode, target_path, scan_meta=None, app=None):
-    """Upload each scanned surface under its own platform (nested iOS goes up as iOS source).
-
-    Returns the findings of ``all_findings`` the team dismissed in Narvy (a
-    list, possibly empty) when EVERY upload's response carried the
-    ``dismissed`` field, else None (the build gate then stays local)."""
+def _submit_results_by_surface(all_findings, scan_mode, target_path, scan_meta=None, app=None,
+                               on_type_mismatch=None):
+    """One upload per platform. Returns the dismissed findings, None when the server does not say."""
     by_root: Dict[str, List[Dict[str, Any]]] = {}
     origin: Dict[str, List[Dict[str, Any]]] = {}
     main: List[Dict[str, Any]] = []
     for f in all_findings:
         root = f.get("_surface_root")
         if root:
-            g = {k: v for k, v in f.items() if k != "_surface_root"}
+            g = {k: v for k, v in f.items() if k not in ("_surface_root", "_identity_title")}
             fp = g.get("file_path") or ""
             prefix = root.rstrip(os.sep) + os.sep
             if fp.startswith(prefix):
@@ -2094,10 +2001,12 @@ def _submit_results_by_surface(all_findings, scan_mode, target_path, scan_meta=N
             by_root.setdefault(s["path"], [])
             origin.setdefault(s["path"], [])
     dismissed: Optional[List[Dict[str, Any]]] = []
-    # --app targets the scanned project; a nested iOS project keeps its own app.
-    data = _submit_results_ingest(main, scan_mode, target_path, app=app,
+    # A nested iOS project keeps its own app.
+    mismatch = {"on_type_mismatch": on_type_mismatch} if on_type_mismatch else {}
+    data = _submit_results_ingest([{k: v for k, v in f.items() if k != "_identity_title"} for f in main],
+                                  scan_mode, target_path, app=app,
                                   package_id=(scan_meta or {}).get("package_id"),
-                                  sca_coverage=_sca_coverage_word(scan_meta))
+                                  sca_coverage=_sca_coverage_word(scan_meta), **mismatch)
     idx = _dismissed_indices(data, len(main))
     if idx is None:
         dismissed = None
@@ -2105,7 +2014,7 @@ def _submit_results_by_surface(all_findings, scan_mode, target_path, scan_meta=N
         dismissed.extend(main[i] for i in sorted(idx))
     for root, findings in by_root.items():
         console.print(f"[dim]iOS project in {rich_escape(root)}/:[/dim]")
-        data = _submit_results_ingest(findings, "ios-source", os.path.join(target_path, root))
+        data = _submit_results_ingest(findings, "ios-source", os.path.join(target_path, root), **mismatch)
         idx = _dismissed_indices(data, len(findings))
         if idx is None:
             dismissed = None
@@ -2125,7 +2034,6 @@ def _is_sca_finding(f):
 
 
 def _rule_stats(all_findings, scan_meta):
-    """Rules actually executed (per engine) vs distinct rules that produced a finding."""
     run = dict((scan_meta or {}).get("rules_run") or {})
     executed = sum(run.values()) if run else None
     matched = len({f.get("rule_id") for f in all_findings if not _is_sca_finding(f)})
@@ -2146,12 +2054,15 @@ def _rules_sentence(scope, all_findings, scan_meta):
             f"{f' ({parts})' if parts else ''}; {st['matched']} of them produced findings.{sca}")
 
 
-def _parts_not_covered(scan_meta):
-    """Short labels of the parts of this scan that did not run or did not
-    cover their target. Empty when the whole scan ran. 0 findings in any of
-    them is UNKNOWN, never clean, so the summary must not say "No issues"."""
+_ENOUGH_CHECKED = 0.8
+
+
+def _parts_not_covered(scan_meta, encrypted=False):
+    """Parts of the scan that did not run: 0 findings there proves nothing."""
     m = scan_meta or {}
     out = []
+    if encrypted:
+        out.append("the app's own code (encrypted)")
     if m.get("code_coverage"):
         out.append("code analysis (the app was not decompiled)")
     else:
@@ -2165,18 +2076,30 @@ def _parts_not_covered(scan_meta):
         if sca.get("status") == "degraded":
             out.append(f"the dependency check for {sca.get('dependencies_unresolved', 0)} "
                        "dependency(ies)")
-        elif sca.get("status") == "partial":
+        elif sca.get("status") == "partial" and sca.get("degraded_reasons") != ["version_unknown"]:
             out.append("part of the dependency check")
-    if m.get("uncovered_surfaces"):
+        elif sca.get("status") == "partial":
+            checked, known = sca.get("dependencies_checked") or 0, sca.get("dependencies_detected") or 0
+            if checked < _ENOUGH_CHECKED * known:
+                out.append(f"the dependency check for {known - checked} of {known} dependency(ies), with no version to look up")
+    apps = m.get("other_apps") or []
+    if apps:
+        out.append(f"{len(apps)} other app{'s' if len(apps) > 1 else ''} of this repository ({_listing(apps)})")
+    if len(m.get("uncovered_surfaces") or []) > len(apps):
         out.append("the parts listed in the coverage notice")
+    out.extend(label for label, _note in m.get("pass_gaps") or [])
     if m.get("unreadable_paths"):
         out.append(f"{len(m['unreadable_paths'])} file(s) or folder(s) that could not be read")
     return out
 
 
+def _incomplete_verdict(not_covered):
+    return (f"Incomplete scan, not covered: {'; '.join(not_covered)}. "
+            "The parts not covered are UNKNOWN, not clean.")
+
+
 def _group_findings(findings, state=None):
-    """One row per (severity, rule, file): hit count and the lines involved.
-    ``state(finding)``: with a baseline, new and unchanged hits get separate rows."""
+    """One row per severity, rule and file."""
     groups: Dict[tuple, Dict[str, Any]] = {}
     for f in findings:
         key = (f.get("severity"), f.get("rule_id"), f.get("name"), f.get("file_path"),
@@ -2201,9 +2124,7 @@ def _lines_cell(lines, limit=4):
 
 
 def _scan_to_json(all_findings, rules, scan_mode, target_path, encrypted, scan_meta=None,
-                  triage=None):
-    """Flat machine-readable JSON for `narvy scan --output json`. Paths are
-    relative to the scanned folder; no absolute local path is written."""
+                  triage=None, coverage_notes=None):
     if triage is None:
         triage = baseline_mod.Triage(all_findings, target_path)
     by_sev: Dict[str, int] = {}
@@ -2256,9 +2177,9 @@ def _scan_to_json(all_findings, rules, scan_mode, target_path, encrypted, scan_m
     surfaces = (scan_meta or {}).get("surfaces")
     if surfaces:
         summary["surfaces"] = surfaces
-    premium = (scan_meta or {}).get("premium_checks_not_run")
-    if premium:
-        summary["premium_checks_not_run"] = premium
+    not_run = (scan_meta or {}).get("checks_not_run")
+    if not_run:
+        summary["checks_not_run"] = not_run
     unreadable = (scan_meta or {}).get("unreadable_paths")
     if unreadable:
         summary["unreadable_paths"] = unreadable
@@ -2267,10 +2188,12 @@ def _scan_to_json(all_findings, rules, scan_mode, target_path, encrypted, scan_m
     structural = (scan_meta or {}).get("structural_coverage")
     if structural:
         summary["structural_coverage"] = structural
-    not_covered = _parts_not_covered(scan_meta)
+    not_covered = _parts_not_covered(scan_meta, encrypted)
+    summary["scan_status"] = "incomplete" if not_covered else "complete"
     if not_covered:
-        # Machine form of the terminal line: 0 findings in these is UNKNOWN.
         summary["not_covered"] = not_covered
+    if coverage_notes:
+        summary["coverage_notes"] = list(coverage_notes)
     tri = triage.counts(all_findings)
     if triage.uses_baseline:
         summary["baseline"] = {"file": os.path.basename(triage.baseline.source),
@@ -2279,7 +2202,7 @@ def _scan_to_json(all_findings, rules, scan_mode, target_path, encrypted, scan_m
     if tri["ignored"]:
         summary["ignored"] = tri["ignored"]
     root_name = os.path.basename(os.path.normpath(os.path.abspath(target_path))) if target_path else ""
-    return {
+    return no_confidence.plain_json({
         "tool": "Narvy CLI",
         "version": __version__,
         "scan_mode": scan_mode,
@@ -2288,7 +2211,7 @@ def _scan_to_json(all_findings, rules, scan_mode, target_path, encrypted, scan_m
         "encrypted": bool(encrypted),
         "summary": baseline_mod.scrub(summary, target_path),
         "findings": out_findings,
-    }
+    }, scan_mode)
 
 
 def _scanned_modes_label(scan_mode, scan_meta):
@@ -2297,10 +2220,7 @@ def _scanned_modes_label(scan_mode, scan_meta):
 
 
 def _scan_app_parts(target_path, parts, scan_mode, all_findings, rules, scan_meta, override_config=None):
-    """Analyse the native shells of a cross-platform app (React Native,
-    Capacitor, Flutter) with their platform's engine and merge them into this
-    scan: one app, one result, one upload. A finding both passes report at the
-    same place is kept once (the platform engine's)."""
+    """Scans the android/ and ios/ folders of a cross-platform app and merges the findings."""
     scan_meta = dict(scan_meta)
     surfaces = scan_meta.setdefault("surfaces", [{"mode": scan_mode, "path": "."}])
     main_run = dict(code_engine.LAST_RUN)
@@ -2336,23 +2256,26 @@ def _scan_app_parts(target_path, parts, scan_mode, all_findings, rules, scan_met
         surfaces.append({"mode": mode, "path": rel_root, "part_of_app": True,
                          "findings": len(p_findings),
                          "sca_coverage": (p_meta or {}).get("sca_coverage")})
-    # The main pass also walks the shells (secret and generic rules): the same
-    # rule at the same place, or any finding where the platform engine already
-    # reports one, is one finding.
-    part_places = {(f.get("file_path"), f.get("line")) for f in part_findings}
-    part_keys = {(f.get("rule_id"), f.get("file_path"), f.get("line")) for f in part_findings}
-    kept = [f for f in all_findings
-            if (f.get("file_path"), f.get("line")) not in part_places
-            and (f.get("rule_id"), f.get("file_path"), f.get("line")) not in part_keys]
+    # Both passes read these folders: keep a finding once.
+    def place(f):
+        return f.get("file_path"), baseline_mod.identity_line(f)
+
+    part_places = {place(f) for f in part_findings}
+    # Two findings on one line can concern two ciphers: keep the more severe one.
+    rsa_only: Dict[Any, int] = {}
+    for f in part_findings:
+        rank = (_SEV_ORDER.get(f.get("severity"), 5) if rsa_transformation.is_reworded(f) else -1)
+        rsa_only[place(f)] = min(rank, rsa_only.get(place(f), rank))
+    kept = [f for f in all_findings if place(f) not in part_places
+            or _SEV_ORDER.get(f.get("severity"), 5) < rsa_only[place(f)]]
     all_findings = kept + part_findings
-    # A degraded main pass must not be hidden by a clean part pass that ran after it.
+    # A clean second pass must not hide a failed first one.
     if main_run.get("degraded") and not code_engine.LAST_RUN.get("degraded"):
         code_engine.LAST_RUN.update(main_run)
     return all_findings, rules, scan_meta
 
 
 def _inventory_bound_notes(app_plan):
-    """The app inventory reads at most app_inventory.INVENTORY_MAX_DIRS folders."""
     if not (app_plan or {}).get("truncated"):
         return []
     return [f"The app inventory stopped after {app_inventory.INVENTORY_MAX_DIRS} folders: not all "
@@ -2360,18 +2283,43 @@ def _inventory_bound_notes(app_plan):
             "down may be included in this scan."]
 
 
-def _other_app_notes(target_path, others):
-    """One note per other app of the repo (one scan analyses one app)."""
-    notes = []
-    for d, _kind, label in others:
-        rel = os.path.relpath(d, target_path)
-        where = "the repository root" if rel in ("", ".") else f"{rel}/"
-        cmd = target_path if rel in ("", ".") else os.path.join(target_path, rel)
-        notes.append(
-            f"Another app ({label}, {where}) is in this repository and was not analysed: "
-            f"one scan covers one app. Scan it separately with `narvy scan {cmd}`."
-        )
-    return notes
+_DESKTOP_SHELLS = frozenset(("macos", "windows", "linux"))
+_KIND_CODE = {"web": "web", "android": "Android", "ios": "iOS"}
+
+
+def _other_app_notes(target_path, app_plan):
+    """(notes, folders) of the other projects of the repository."""
+    root = os.path.abspath(target_path)
+    chosen, chosen_kind, chosen_label = app_plan["chosen"][0]
+
+    def code(kind, label):
+        return f"{_KIND_CODE.get(kind, label)} code"
+
+    covered = (f"its {code(chosen_kind, chosen_label)}" if chosen == root
+               else _where(root, chosen))
+    hybrids = {d for d, kind, _label in app_plan["chosen"] + app_plan["others"] if kind == "hybrid"}
+    notes, folders = [], []
+    for d, kind, label in app_plan["others"]:
+        where = _where(root, d)
+        if d == root:
+            # The same command would scan the same app.
+            notes.append(f"The {code(kind, label)} at the root of this repository was not analysed: "
+                         f"this scan covered {covered}.")
+            continue
+        how = _how_to_scan(d, app_inventory.KIND_OK, kind)
+        if label == app_inventory.FW_LABELS["flutter"]:
+            how = (" Run `narvy scan` on that folder to analyse its native code." if how else "") + \
+                " Narvy has no Dart source analyzer."
+        if os.path.dirname(d) in hybrids and os.path.basename(d) in _DESKTOP_SHELLS:
+            notes.append(f"The desktop folder {where} was not analysed.{how}")
+        elif app_inventory.is_app(root, d, kind):
+            folders.append(where)
+            notes.append(f"Another app ({label}, {where}) is in this repository and was not analysed: "
+                         f"one scan covers one app.{how}")
+        else:
+            notes.append(f"The {code(kind, label)} in {where} was not analysed: this scan covered "
+                         f"{'the repository root' if chosen == root else covered}.{how}")
+    return notes, folders
 
 
 _UNREADABLE_SKIP_DIRS = frozenset({
@@ -2381,7 +2329,6 @@ _UNREADABLE_SKIP_DIRS = frozenset({
 
 
 def _unreadable_paths(source_dir):
-    """Files and directories under source_dir this user cannot read (vendored dirs aside)."""
     bad = []
 
     def _onerror(err):
@@ -2416,13 +2363,12 @@ def _parse_ecosystems(values):
 
 
 def cmd_db_update(args):
-    """Download the database export of each ecosystem and swap it in."""
     if args.all:
         ecos = list(sca_vulndb_localdb.ECOSYSTEMS)
     else:
         ecos = _parse_ecosystems(args.ecosystem) or sca_vulndb_localdb.cached_ecosystems()
     if not ecos:
-        # Exit 0 here read as "updated" in scripts while nothing was downloaded.
+        # Nothing was downloaded: do not exit 0.
         console.print("[bold red]Nothing updated: no vulnerability database is cached yet.[/bold red] "
                       "Name the ecosystems, e.g. `narvy db update --ecosystem Maven,npm`, or use --all. "
                       f"Supported: {', '.join(sca_vulndb_localdb.ECOSYSTEMS)}")
@@ -2462,7 +2408,7 @@ def _bom_target_supported(target_path):
 
 
 def _load_sign_key_or_exit(key_path):
-    """Load the Ed25519 key before any scan work, so a bad key fails fast."""
+    """A bad key fails before the scan."""
     from . import sbom as _sbom
     if not key_path:
         return None
@@ -2500,7 +2446,9 @@ def _write_cbom(target_path, out_file):
                   f"{summary['scanned']} {summary['scanned_label']} -> {rich_escape(out_file)}")
     console.print(f"     PQC score: {score}. Quantum-vulnerable: {', '.join(summary['vulnerable']) or 'none found'}. "
                   f"Post-quantum: {', '.join(summary['pqc']) or 'none found'}. "
-                  f"Classically weak: {', '.join(summary['weak']) or 'none found'}.")
+                  f"Classically weak: {', '.join(summary['weak']) or 'none found'}. "
+                  f"Symmetric: {', '.join(summary['symmetric']) or 'no AES-GCM found'}.")
+    console.print(f"     [dim]{_cbom.NOT_LISTED}[/dim]")
     if summary.get("providers"):
         console.print(f"     {', '.join(summary['providers'])} bundled: post-quantum names it ships are listed, not scored.")
     return doc, summary
@@ -2587,7 +2535,7 @@ _FILE_OUTPUTS = ("sarif", "json", "gitlab", "html")
 
 
 def _load_triage_inputs(args, target_path):
-    """--baseline and the ignore file, read before the scan: a bad file is exit 3."""
+    """A bad file is exit 3."""
     baseline = None
     if getattr(args, "baseline", None):
         try:
@@ -2619,9 +2567,18 @@ def _load_triage_inputs(args, target_path):
     return baseline, entries, ignore_path
 
 
-def _incomplete_lines(scan_meta):
-    """(style, text) of the code and dependency coverage warnings, shared by the
-    terminal and the HTML report."""
+def _not_checked_line(sca_cov, limit=None):
+    names = sca_cov.get("dependencies_not_checked") if isinstance(sca_cov, dict) else None
+    if not names:
+        return None
+    return ("Incomplete dependency coverage: dependencies checked against known-vulnerability databases: "
+            f"{sca_cov.get('dependencies_checked', 0)} of {sca_cov.get('dependencies_detected', 0)}. A zero result "
+            f"is not a clean bill for the dependencies not checked. Not checked ({len(names)}): no version in the "
+            f"files read: {_listing(names, limit or len(names))}.")
+
+
+def _incomplete_lines(scan_meta, limit=None):
+    """(style, text) of what the scan did not cover."""
     out = []
     if scan_meta.get("code_coverage"):
         out.append(("bold yellow",
@@ -2649,6 +2606,9 @@ def _incomplete_lines(scan_meta):
                     f"SCA coverage note: {sca_cov['dependencies_unverified']} "
                     f"dependency(ies) could not be fully verified ({'; '.join(_why) or 'no lookup key'}). "
                     f"0 CVEs on those is UNKNOWN, not clean."))
+    not_checked = _not_checked_line(sca_cov, limit)
+    if not_checked:
+        out.append(("yellow", not_checked))
     if isinstance(sca_cov, dict) and sca_cov.get("dependencies_from_stale_cache"):
         _vdb = sca_cov.get("vulnerability_db") or {}
         if _vdb.get("source") == "local":
@@ -2667,30 +2627,36 @@ def _incomplete_lines(scan_meta):
     return out
 
 
-def _coverage_report_lines(scan_mode, scan_meta, uncovered_notes, unreadable, encrypted, target_path):
-    """What this scan did NOT analyse, as plain text for the HTML report
-    (the terminal's wording, local paths removed)."""
-    lines = []
-    if encrypted:
-        lines.append("This IPA is FairPlay-encrypted: this local run covered the cleartext "
-                     "surface only, not the app's own (encrypted) code.")
-    if uncovered_notes:
-        lines.append("COVERAGE NOTICE: this scan did not cover the whole project. "
-                     f"Scanned mode: {_scanned_modes_label(scan_mode, scan_meta)}.")
-        lines.extend(uncovered_notes)
+_ENCRYPTED_NOTE = ("This IPA is FairPlay-encrypted: this local run covered the cleartext "
+                   "surface only, not the app's own (encrypted) code.")
+
+
+def _coverage_notes(scan_meta, uncovered_notes, unreadable, encrypted, target_path):
+    lines = [_ENCRYPTED_NOTE] if encrypted else []
+    lines.extend(uncovered_notes)
     if unreadable:
         lines.append(f"{len(unreadable)} file(s) or folder(s) could not be read (permissions) "
                      "and were not scanned.")
+    if scan_meta.get("structural_pass_note") and not scan_meta.get("code_coverage"):
+        lines.append(scan_meta["structural_pass_note"])
+    lines.extend(note for _label, note in scan_meta.get("pass_gaps") or [])
     lines.extend(text for _style, text in _incomplete_lines(scan_meta))
-    not_covered = _parts_not_covered(scan_meta)
+    return [baseline_mod.scrub_paths(str(l), target_path) for l in lines]
+
+
+def _coverage_report_lines(scan_mode, scan_meta, uncovered_notes, unreadable, encrypted, target_path):
+    lines = _coverage_notes(scan_meta, uncovered_notes, unreadable, encrypted, target_path)
+    if uncovered_notes:
+        lines.insert(1 if encrypted else 0,
+                     "COVERAGE NOTICE: this scan did not cover the whole project. "
+                     f"Scanned mode: {_scanned_modes_label(scan_mode, scan_meta)}.")
+    not_covered = _parts_not_covered(scan_meta, encrypted)
     if not_covered:
-        lines.append(f"Partial scan, not covered: {'; '.join(not_covered)}. "
-                     "The parts not covered are UNKNOWN, not clean.")
+        lines.append(_incomplete_verdict(not_covered))
     return [baseline_mod.scrub_text(str(l), target_path) for l in lines]
 
 
 def _print_triage_summary(triage, all_findings):
-    """Baseline counts and the ignored findings with their reason."""
     counts = triage.counts(all_findings)
     if triage.uses_baseline:
         gone = (f", {counts['absent']} in the baseline no longer found" if counts["absent"] else "")
@@ -2707,6 +2673,14 @@ def _print_triage_summary(triage, all_findings):
                           f"[dim]ignored ({rich_escape(triage.ignored[id(f)])})[/dim]")
 
 
+SITE_LINE = "The site checks more things: https://narvy.io"
+
+
+def _interactive():
+    """A terminal, not a pipe nor a CI job."""
+    return _STDERR_IS_TTY and not telemetry._is_ci()
+
+
 def cmd_scan(args):
     target_path = args.apk_path
     scan_started = time.time()
@@ -2721,6 +2695,11 @@ def cmd_scan(args):
             console.print("[bold red]Error:[/bold red] --app applies to --upload (results "
                           "upload) only.")
             raise SystemExit(EXIT_BAD_TARGET)
+    if getattr(args, "on_type_mismatch", None) and (
+            not args.upload or getattr(args, "upload_binary", False)):
+        console.print("[bold red]Error:[/bold red] --on-type-mismatch applies to --upload (results "
+                      "upload) only.")
+        raise SystemExit(EXIT_BAD_TARGET)
     if getattr(args, "upload_binary", False):
         args.upload = True
     if not os.path.exists(target_path):
@@ -2742,12 +2721,10 @@ def cmd_scan(args):
                       "so it can't be an APK, AAB or IPA. The file may be truncated or corrupt.")
         raise SystemExit(EXIT_BAD_TARGET)
 
-    # Fail fast on bad input before the (possibly long) scan starts.
-    # Check login first so --upload doesn't fail only after the scan.
+    # Fail before a long scan, not after.
     if args.upload or getattr(args, "upload_binary", False):
         _require_valid_token()
 
-    # --max-mem goes straight to the decompiler as -Xmx; validate before a bad value leaks a raw JVM error.
     if scan_mode in ("android", "android-bundle"):
         if not is_auto_mem(args.max_mem) and not _MAX_MEM_RE.match(str(args.max_mem or "")):
             console.print(
@@ -2757,7 +2734,6 @@ def cmd_scan(args):
             )
             raise SystemExit(EXIT_BAD_TARGET)
 
-    # Make sure the --file destination is writable before scanning.
     if args.output in _FILE_OUTPUTS and args.file != "-":
         _default_out = _DEFAULT_OUT[args.output]
         _preflight_out = args.file or _default_out
@@ -2772,8 +2748,6 @@ def cmd_scan(args):
     _bom_key = _load_sign_key_or_exit(getattr(args, "sign_key", None))
     _baseline, _ignore_entries, _ignore_source = _load_triage_inputs(args, target_path)
 
-    # Android and iOS-binary paths only: iOS source mode classifies vendored
-    # code by directory convention instead.
     override_config = load_scope_config(target_path)
     if override_config:
         console.print(f"[dim]Loaded scope overrides from {override_config.source_path}: "
@@ -2808,11 +2782,7 @@ def cmd_scan(args):
         scan_meta = {}
     encrypted_scan = bool(scan_meta.get("encrypted"))
 
-    # A web repo can also carry a whole iOS app in a subdirectory (a server/ next
-    # to an Xcode project). Scan that surface too instead of reporting it unscanned.
-    # Repository config secrets (.env, YAML, .properties, INI, compose): the
-    # web-source pass runs these rules with its secrets pack; an Android / iOS
-    # source scan runs them here (narvy.io reports them on every platform).
+    # A web project can hold an iOS app in a subfolder.
     if scan_mode in ("android-source", "ios-source") and os.path.isdir(target_path):
         cfg_findings, cfg_defs = web_source_analyzer.run_config_secret_rules(target_path)
         if cfg_findings:
@@ -2822,11 +2792,15 @@ def cmd_scan(args):
             known = {r.get("id") for r in rules if isinstance(r, dict)}
             rules = list(rules) + [d for d in cfg_defs if d.get("id") not in known]
 
-    # Backend access control of apps on a hosted database (Supabase RLS and
-    # policies, Firebase security rules), secrets shipped to the client and
-    # server functions that never check the caller: read on every source scan,
-    # whatever the platform (a Flutter app keeps its Firestore rules next to
-    # lib/, a web app its SQL migrations next to src/).
+    if scan_mode in ("android-source", "ios-source", "web-source") and os.path.isdir(target_path):
+        dart_findings, dart_defs = dart_secrets.scan(target_path)
+        _have = {(f.get("file_path"), f.get("line")) for f in all_findings}
+        dart_findings = [f for f in dart_findings if (f["file_path"], f["line"]) not in _have]
+        if dart_findings:
+            all_findings = list(all_findings) + dart_findings
+            known = {r.get("id") for r in rules if isinstance(r, dict)}
+            rules = list(rules) + [d for d in dart_defs if d.get("id") not in known]
+
     if scan_mode in ("android-source", "ios-source", "web-source") and os.path.isdir(target_path):
         baas_findings = baas_security.scan(target_path)
         if baas_findings:
@@ -2839,24 +2813,22 @@ def cmd_scan(args):
             rules_run[baas_security.ENGINE] = len(baas_security.RULES)
             scan_meta["rules_run"] = rules_run
 
-    # One scan = one app (the narvy.io rule). A cross-platform app (React
-    # Native, Capacitor, Flutter) is one app: its native android/ and ios/
-    # shells are analysed with it. Another app of the repo (a web app next to
-    # an iOS app, a native app next to a React Native one) is not: it gets a
-    # note and no finding located in its folder is reported.
+    # One scan is one app, with its android/ and ios/ folders. Other apps only get a note.
     app_plan = app_inventory.one_app_plan(target_path, scan_mode) if os.path.isdir(target_path) else {}
     if app_plan.get("parts"):
         all_findings, rules, scan_meta = _scan_app_parts(
             target_path, app_plan["parts"], scan_mode, all_findings, rules, scan_meta,
             override_config=override_config)
     other_app_notes = _inventory_bound_notes(app_plan)
+    other_notes = []
     if app_plan.get("others"):
         all_findings = [f for f in all_findings
                         if not app_inventory.in_other_app(f.get("file_path") or "", target_path, app_plan)]
-        other_app_notes += _other_app_notes(target_path, app_plan["others"])
+        other_notes, other_folders = _other_app_notes(target_path, app_plan)
+        other_app_notes += other_notes
+        scan_meta = dict(scan_meta, other_apps=other_folders)
 
-    # Our own earlier reports (narvy.sarif, results JSON) quote rule text that
-    # the secret rules would match; they are not project code.
+    # Our own reports quote text that the secret rules match.
     if os.path.isdir(target_path):
         all_findings = own_reports.drop_own_reports(all_findings, target_path)
     if own_reports.SKIPPED:
@@ -2865,30 +2837,33 @@ def cmd_scan(args):
         console.print(f"[dim]Ignored Narvy report file(s) from an earlier run: {rich_escape(names)}"
                       f"{f' and {more} more' if more > 0 else ''}.[/dim]")
 
-    # Honest secret wording + masking, once, on the final list: after every
-    # severity decision, before the table, JSON, SARIF and the upload payload.
-    # Narvy never tests a secret; no output (local or uploaded) carries a raw value.
+    # No output ever holds a raw secret.
     secret_output.present_cli_findings(all_findings, target_path, scan_mode)
     triage = baseline_mod.Triage(all_findings, target_path, _baseline, _ignore_entries,
                                  _ignore_source)
+    for _line in triage.unused_lines(all_findings, (d.get("id") for d in rules if isinstance(d, dict))):
+        console.print(f"[yellow]Ignore file: {rich_escape(_line)}[/yellow]")
 
-    # Say so when a hybrid repo (RN/Flutter/Capacitor) has code this mode
-    # didn't cover, instead of exiting 0 silently.
     code_gap_notes = _uncovered_surface_notes(target_path, scan_mode, app_plan=app_plan)
     uncovered_notes = list(code_gap_notes)
     uncovered_notes += other_app_notes
     uncovered_notes += scan_meta.get("uncovered_extra", [])
     uncovered_notes += compiled_bundle.coverage_notes(scan_meta.get("compiled_bundles"))
 
-    premium_counts = {}
+    if os.path.isdir(target_path):
+        unread = unread_files.gap(target_path, lambda name: _prune_dir(name, scan_mode))
+        if unread:
+            scan_meta = dict(scan_meta, pass_gaps=[*(scan_meta.get("pass_gaps") or []), unread])
+
+    online_counts = {}
     if scan_mode == "web-source":
         try:
-            premium_counts = web_source_analyzer.detect_premium_frameworks(target_path)
+            online_counts = web_source_analyzer.detect_online_checks(target_path)
         except Exception:
-            premium_counts = {}
-        if premium_counts:
+            online_counts = {}
+        if online_counts:
             scan_meta = dict(scan_meta)
-            scan_meta["premium_checks_not_run"] = premium_counts
+            scan_meta["checks_not_run"] = online_counts
     if uncovered_notes:
         scan_meta = dict(scan_meta)
         scan_meta["uncovered_surfaces"] = uncovered_notes
@@ -2897,40 +2872,47 @@ def cmd_scan(args):
         scan_meta["unreadable_paths"] = unreadable
 
     structural_cov = _structural_coverage(scan_mode)
+    if structural_cov and structural_cov.get("note"):
+        scan_meta = dict(scan_meta, structural_pass_note=structural_cov["note"])
     code_cov = scan_meta.get("code_coverage")
     if code_cov and structural_cov:
         structural_cov = {"status": "not_run", "note": code_cov["note"]}
     structural_cov = compiled_bundle.structural_coverage(structural_cov, scan_meta.get("compiled_bundles"))
-    structural_cov = _with_unanalysed_code(structural_cov, code_gap_notes)
+    structural_cov = _with_unanalysed_code(
+        structural_cov, code_gap_notes + other_notes + scan_meta.get("uncovered_extra", []))
     if structural_cov:
         scan_meta = dict(scan_meta)
         scan_meta["structural_coverage"] = structural_cov
 
+    not_covered = _parts_not_covered(scan_meta, encrypted_scan)
+    coverage_notes = _coverage_notes(scan_meta, uncovered_notes, unreadable, encrypted_scan, target_path)
     if args.output in _FILE_OUTPUTS:
-        # Written to a file, never stdout: progress notes would interleave.
+        # stdout only holds the report.
         report_text = None
         if args.output in ('sarif', 'gitlab'):
+            not_checked = _not_checked_line(scan_meta.get("sca_coverage"))
             report = generate_sarif_report(
                 all_findings, rules,
                 encrypted=encrypted_scan,
                 encrypted_artifact_uri=os.path.basename(target_path) if encrypted_scan else None,
-                coverage_notes=(compiled_bundle.coverage_notes(scan_meta.get("compiled_bundles"))
-                                + code_gap_notes),
+                coverage_notes=_coverage_notes({"pass_gaps": scan_meta.get("pass_gaps")}, uncovered_notes,
+                                               [], False, target_path) + ([not_checked] if not_checked else []),
                 result_extra=triage.sarif_fields,
                 uri_for=lambda p: baseline_mod.report_path(p, target_path),
             )
+            no_confidence.plain_sarif(report, scan_mode)
+            run_props = report["runs"][0].setdefault("properties", {})
             if structural_cov:
-                try:
-                    report["runs"][0].setdefault("properties", {})["structuralCoverage"] = structural_cov
-                except (KeyError, IndexError, TypeError, AttributeError):
-                    pass
+                run_props["structuralCoverage"] = baseline_mod.scrub(structural_cov, target_path)
+            run_props["scanStatus"] = "incomplete" if not_covered else "complete"
+            if not_covered:
+                run_props["notCovered"] = not_covered
             out_file = args.file or _DEFAULT_OUT[args.output]
             label = "SARIF report"
             if args.output == 'gitlab':
-                # GitLab SAST report schema, for artifacts:reports:sast.
                 report = gitlab_sast_from_cli_sarif(
                     report, version=__version__, started=scan_started, ended=time.time(),
-                    default_file=target_path if os.path.isfile(target_path) else None)
+                    default_file=_artifact_name(target_path) if os.path.isfile(target_path) else None)
                 label = "GitLab SAST report"
         elif args.output == 'html':
             report = _scan_to_json(all_findings, rules, scan_mode, target_path, encrypted_scan,
@@ -2941,12 +2923,11 @@ def cmd_scan(args):
             label = "HTML report"
         else:
             report = _scan_to_json(all_findings, rules, scan_mode, target_path, encrypted_scan,
-                                   scan_meta=scan_meta, triage=triage)
+                                   scan_meta=scan_meta, triage=triage, coverage_notes=coverage_notes)
             out_file = args.file or "narvy-results.json"
             label = "JSON report"
         if report_text is None:
             report_text = json.dumps(report, indent=2)
-        # `--file -` streams machine output to stdout (progress/notes go to stderr) so `... -f - | jq` works.
         if args.file == "-":
             sys.stdout.write(report_text.rstrip("\n") + "\n")
             sys.stdout.flush()
@@ -2960,9 +2941,10 @@ def cmd_scan(args):
                 raise SystemExit(EXIT_ERROR)
             console.print(f"\n[bold green]{label} saved to {out_file}[/bold green]")
     else:
-        console.print("\n[bold]--- Local Analysis Complete ---[/bold]")
+        console.print("\n[bold yellow]--- Local Analysis Incomplete ---[/bold yellow]" if not_covered
+                      else "\n[bold]--- Local Analysis Complete ---[/bold]")
         shown = [f for f in all_findings if not triage.is_ignored(f)]
-        if not shown and all_findings:
+        if not shown and all_findings and not not_covered:
             console.print("[bold green]No issues found besides the ignored findings listed "
                           "below.[/bold green]")
         elif not shown:
@@ -2971,33 +2953,34 @@ def cmd_scan(args):
                     "[bold yellow]No issues in the readable surface of this "
                     "FairPlay-encrypted binary (see the encryption notice above). This is not "
                     "a verdict on the app's own code, which is encrypted here: Narvy dynamic "
-                    "analysis on the platform covers it for most apps.[/bold yellow]"
+                    "analysis on narvy.io covers it for most apps.[/bold yellow]"
                 )
-            elif _parts_not_covered(scan_meta):
-                # Never "No issues found" over a part that did not run, not even
-                # at the start of a qualified sentence (a grep or a quick read
-                # stops there).
+            elif not_covered:
+                # Never "No issues found" when a part did not run.
                 console.print(
-                    "[bold yellow]Partial scan, not covered: "
-                    f"{rich_escape('; '.join(_parts_not_covered(scan_meta)))}. "
-                    "Nothing found in what ran. The parts not covered are UNKNOWN, "
-                    "not clean.[/bold yellow]")
+                    f"[bold yellow]{rich_escape(_incomplete_verdict(not_covered))} "
+                    + ("Nothing found in what ran" if not all_findings else
+                       "Nothing found in what ran besides the ignored findings listed below")
+                    + ".[/bold yellow]")
             else:
                 console.print("[bold green]No issues found based on the current rule set.[/bold green]")
         else:
             console.print(f"[bold red]Found {len(shown)} potential issues:[/bold red]")
+            if not_covered:
+                console.print(f"[bold yellow]{rich_escape(_incomplete_verdict(not_covered))}[/bold yellow]")
             group_rows = not getattr(args, "no_group", False)
             with_state = triage.uses_baseline
             table = Table(title="Vulnerability Summary")
             table.add_column("Severity", justify="center", style="bold")
-            # fold, not the default ellipsis: a path has no space to wrap on,
-            # so an 80-column terminal showed "sources/com/…" (unreadable).
+            # Wrap long paths, do not cut them.
             table.add_column("Rule Name", style="cyan", overflow="fold")
             table.add_column("File", style="magenta", overflow="fold", min_width=12)
             table.add_column("Lines" if group_rows else "Line", justify="right", style="dim")
             if group_rows:
                 table.add_column("Hits", justify="right")
-            table.add_column("Confidence", justify="center", style="dim")
+            with_confidence = not all(no_confidence.is_ios(f.get("file_path"), scan_mode) for f in shown)
+            if with_confidence:
+                table.add_column("Confidence", justify="center", style="dim")
             if with_state:
                 table.add_column("Status", justify="center")
             if group_rows:
@@ -3005,8 +2988,7 @@ def cmd_scan(args):
                         for g in _group_findings(
                             shown, state=(lambda f: triage.state.get(id(f))) if with_state else None)]
             else:
-                # A compiled binary has no line-number table, so `line` there is
-                # a placeholder kept only for SARIF.
+                # A compiled binary has no line numbers.
                 rows = [(f, 1, "-" if f.get('location_symbol') else str(f.get('line', '?')))
                         for f in sorted(shown, key=lambda x: _SEV_ORDER.get(x['severity'], 5))]
             for finding, count, line_cell in rows:
@@ -3019,7 +3001,9 @@ def cmd_scan(args):
                 ]
                 if group_rows:
                     cells.append(str(count))
-                cells.append(f"[{conf_style}]{confidence}[/{conf_style}]")
+                if with_confidence:
+                    cells.append("-" if no_confidence.is_ios(finding.get("file_path"), scan_mode)
+                                 else f"[{conf_style}]{confidence}[/{conf_style}]")
                 if with_state:
                     cells.append("baseline" if triage.is_baselined(finding) else "[bold]new[/bold]")
                 table.add_row(*cells)
@@ -3031,7 +3015,7 @@ def cmd_scan(args):
                     "per hit. JSON/SARIF output always lists every hit.[/dim]")
             console.print()
             console.rule("[bold]Finding Detail[/bold]")
-            _print_findings_detail(console, shown)
+            _print_findings_detail(console, shown, scan_mode)
             console.print()
             if scan_mode in ("android", "android-bundle", "android-source",
                              "ios-binary", "ios-source"):
@@ -3049,7 +3033,7 @@ def cmd_scan(args):
             f"project.[/bold yellow] Scanned mode: [bold]{_scanned_modes_label(scan_mode, scan_meta)}[/bold]."
         )
         for note in uncovered_notes:
-            console.print(f"[bold yellow]  - {note}[/bold yellow]")
+            console.print(f"[bold yellow]  - {rich_escape(note)}[/bold yellow]")
 
     if unreadable:
         console.print(
@@ -3067,45 +3051,55 @@ def cmd_scan(args):
         if getattr(args, "cbom", None):
             _write_cbom(target_path, args.cbom)
 
-    _premium_note = web_source_analyzer.premium_checks_note(premium_counts, free_tier=_on_free_tier())
-    if _premium_note:
-        console.print(f"\n[dim]{rich_escape(_premium_note)}[/dim]")
+    # upload-all prints it once, at the end.
+    site_line = (args.output not in _FILE_OUTPUTS and _interactive()
+                 and not getattr(args, "in_batch", False))
+    _online_note = None if site_line else web_source_analyzer.online_checks_note(
+        online_counts, free_tier=_on_free_tier())
+    if _online_note:
+        console.print(f"\n[dim]{rich_escape(_online_note)}[/dim]")
 
     team_dismissed = None
     if args.upload and not getattr(args, "upload_binary", False):
+        _n_ignored = sum(1 for f in all_findings if triage.is_ignored(f))
+        if _n_ignored:
+            console.print(
+                f"[bold yellow]{_n_ignored} finding(s) ignored by your ignore file are uploaded as open "
+                "findings.[/bold yellow] narvy.io does not read that file: dismiss them there to "
+                "leave them out of its counts.")
         team_dismissed = _submit_results_by_surface(all_findings, scan_mode, target_path, scan_meta,
-                                                    app=getattr(args, "app", None))
+                                                    app=getattr(args, "app", None),
+                                                    on_type_mismatch=getattr(args, "on_type_mismatch", None))
+        if not_covered:
+            console.print("[bold yellow]Incomplete scan: the dashboard does not show what was not covered "
+                          f"({rich_escape('; '.join(not_covered))}).[/bold yellow]")
     elif args.upload:
-        # Legacy --upload-binary: POST the binary and let the server re-scan it.
-        # upload_scan() opens the path in binary mode, so refuse a directory.
+        # This upload takes a file, not a folder.
         if scan_mode in ("ios-source", "android-source", "web-source"):
             platform_label = {"ios-source": "iOS", "android-source": "Android", "web-source": "web/backend"}[scan_mode]
-            console.print(f"[bold red]--upload-binary isn't supported for {platform_label} source-directory scans[/bold red] (the binary re-scan API expects a single .apk/.aab/.ipa file). Use plain [bold]--upload[/bold] instead - it submits this scan's RESULTS for server-side curation and DOES support source directories.")
+            console.print(f"[bold red]--upload-binary isn't supported for {platform_label} source-directory scans[/bold red] (it takes a single .apk/.aab/.ipa file). Use plain [bold]--upload[/bold] instead: it sends this scan's results and supports source directories.")
             raise SystemExit(EXIT_BAD_TARGET)
         creds = auth.load_credentials()
         if not creds:
             console.print("[bold red]Not logged in.[/bold red] Run `narvy login` first, or drop --upload for a local-only scan.")
             raise SystemExit(EXIT_ERROR)
-        # The server does its own base-module extraction, so the original
-        # bundle is what gets sent. `.apks` is not in its allowlist.
         if scan_mode == "android-bundle" and target_path.lower().endswith(".apks"):
             console.print(
                 "[bold red]--upload isn't supported for .apks bundles[/bold red] "
                 "(the server accepts .apk, .aab, .apkm and .xapk). The local scan above "
-                "already ran and its results are shown; to get a server-side scan too, "
+                "already ran and its results are shown; to scan it on narvy.io too, "
                 "extract the app module yourself (`unzip -j app.apks splits/base-master.apk`) "
                 "and upload that .apk."
             )
             raise SystemExit(EXIT_BAD_TARGET)
         upload_platform = "android" if scan_mode in ("android", "android-bundle") else "ios"
         confirm_upload = getattr(args, "confirm_upload", False)
-        console.print(f"\n[cyan]Uploading {os.path.basename(target_path)} to {rich_escape(_server_and_account(creds))} for the full server-side scan...[/cyan]")
+        console.print(f"\n[cyan]Uploading {os.path.basename(target_path)} to {rich_escape(_server_and_account(creds))} for a full scan...[/cyan]")
         status, data = uploader.upload_scan(
             target_path, creds["token"], platform=upload_platform, analysis_type="sast",
             confirm_warning=confirm_upload,
         )
-        # 409 means the triage severity is 'warn', which a resubmit with
-        # confirm_warning=true clears. One retry at most.
+        # 409 is a warning: ask, then send once more.
         if status == 409 and not confirm_upload and sys.stdin.isatty() and sys.stdout.isatty():
             triage = data.get('triage') or {}
             severity = triage.get('severity', '?')
@@ -3131,8 +3125,6 @@ def cmd_scan(args):
             if asset_msg:
                 console.print(f"[bold red]{asset_msg}[/bold red]")
                 raise SystemExit(EXIT_ERROR)
-            # The malware-triage gate returns a 'triage' dict alongside the
-            # top-level error on 400 (refuse) and 409 (warn).
             error_msg = data.get('error') or data.get('warning') or data
             console.print(f"[bold red]{_upload_failed_label(status)}[/bold red] {error_msg}")
             _print_upgrade_hint(status, data)
@@ -3164,19 +3156,18 @@ def cmd_scan(args):
                     console.print(f"[dim]{hint}[/dim]")
             raise SystemExit(EXIT_ERROR)
         scan_id = data.get('scan_id')
-        console.print(f"[bold green]Server scan submitted.[/bold green] scan_id={scan_id}")
+        console.print(f"[bold green]Scan submitted.[/bold green] scan_id={scan_id}")
         scan_url = _scan_dashboard_url(data)
         if scan_url:
             console.print(f"Follow it here: [link={scan_url}]{scan_url}[/link]")
         else:
             console.print("Track it at [link=https://narvy.io]narvy.io[/link] under your dashboard.")
 
-        # Informational only: the response carries no app id to sync overrides to.
         if override_config:
             console.print(
                 "[dim]Local scope overrides in "
                 f"{override_config.source_path} only apply to this local check. "
-                "The server scan does not read this file; set the same own/vendor "
+                "narvy.io does not read this file; set the same own/vendor "
                 "rules on the app's dashboard page if you want them there.[/dim]"
             )
     else:
@@ -3185,27 +3176,25 @@ def cmd_scan(args):
                  "ios-binary": "the compiled binary only"}.get(
             scan_mode, "the source checkout")
         if scan_meta.get("code_coverage") and scan_mode in ("android", "android-bundle"):
-            # Nothing was decompiled: only the passes reading the raw APK ran.
             scope = "the APK without decompiling it (dependency and native library checks only)"
         elif scan_meta.get("compiled_bundles") and scan_mode in ("android", "android-bundle"):
             scope = "the decompiled Java/Kotlin part of the app (see the coverage notice)"
         console.print(_rules_sentence(scope, all_findings, scan_meta))
         if args.output not in _FILE_OUTPUTS and all_findings:
             if getattr(args, "no_group", False):
-                console.print("One row per rule hit, no de-duplication.")
+                console.print("One row per rule hit.")
             else:
-                console.print("Same rule in the same file is grouped into one row; no cross-file "
-                              "de-duplication or false-positive filtering was applied.")
+                console.print("Same rule in the same file is grouped into one row.")
         _how = "add [bold]--upload[/bold]" if _logged_in() else "run `narvy login` and add [bold]--upload[/bold]"
-        console.print("To keep results in your Narvy dashboard (de-duplication, false-positive filtering, "
-                      f"history), {_how}.")
+        console.print(f"To keep results and their history in your Narvy dashboard, {_how}.")
 
-    for _style, _text in _incomplete_lines(scan_meta):
+    for _style, _text in _incomplete_lines(scan_meta, limit=5):
         console.print(f"[{_style}]{rich_escape(_text)}[/{_style}]")
     sca_cov = scan_meta.get("sca_coverage")
+    if site_line:
+        console.print(f"\n{SITE_LINE}")
 
-    # Must stay last so failing the build never swallows the report/upload.
-    # A coverage gap = a pass that couldn't read the target, where exit 0 would falsely claim clean.
+    # Last: a failed build must not lose the report or the upload.
     coverage_gaps = []
     if getattr(args, "fail_on", None):
         if isinstance(sca_cov, dict) and sca_cov.get("status") == "degraded":
@@ -3220,7 +3209,7 @@ def cmd_scan(args):
             coverage_gaps.append(
                 "This IPA is FairPlay-encrypted: this local run covered the cleartext "
                 "surface only, not the app's own (encrypted) code. Narvy dynamic analysis "
-                "on the platform covers that code for most apps."
+                "on narvy.io covers that code for most apps."
             )
         if scan_meta.get("code_coverage"):
             coverage_gaps.append("Code analysis did not run: " + scan_meta["code_coverage"]["note"])
@@ -3251,9 +3240,7 @@ def cmd_scan(args):
 
 
 def _gate_findings(all_findings, team_dismissed, fail_on):
-    """The findings --fail-on gates on: all of them, minus the ones the team
-    dismissed in Narvy when the upload's response said which (else the local
-    gate, unchanged). Reports, SARIF and the upload keep every finding."""
+    """All of them but the ones the team dismissed on narvy.io."""
     if not team_dismissed:
         return all_findings
     gone = {id(f) for f in team_dismissed}
@@ -3266,7 +3253,7 @@ def _gate_findings(all_findings, team_dismissed, fail_on):
 
 
 _UPLOAD_ALL_TARGET_EXTS = (".apk", ".aab", ".apkm", ".xapk", ".ipa")
-# .apks is excluded from the walk entirely: the server does not accept it.
+# The server does not accept .apks.
 _UPLOAD_ALL_SKIP_DIR_NAMES = frozenset({
     ".git", ".gradle", ".idea", ".vscode", ".vs", "build", "out", ".cxx",
     "node_modules", "Pods", "Carthage", "DerivedData", ".build", "venv",
@@ -3275,7 +3262,7 @@ _UPLOAD_ALL_SKIP_DIR_NAMES = frozenset({
 
 
 def _find_upload_targets(directory, recursive=True):
-    """Sorted scan targets under `directory`, plus a count of .apks skipped."""
+    """Sorted files to upload, and the number of .apks skipped."""
     targets = []
     apks_skipped = 0
     if recursive:
@@ -3339,7 +3326,7 @@ def cmd_upload_all(args):
         scan_args = argparse.Namespace(
             apk_path=target, max_mem=args.max_mem, force=args.force,
             upload=True, output="console", file="narvy-results.sarif",
-            confirm_upload=getattr(args, "confirm_upload", False),
+            confirm_upload=getattr(args, "confirm_upload", False), in_batch=True,
         )
         try:
             cmd_scan(scan_args)
@@ -3353,6 +3340,8 @@ def cmd_upload_all(args):
     console.rule("[bold]upload-all summary[/bold]")
     console.print(f"[bold green]{len(succeeded)} succeeded[/bold green], "
                  f"[bold red]{len(failed)} failed[/bold red] out of {len(targets)}.")
+    if _interactive() and not failed:
+        console.print(f"\n{SITE_LINE}")
     if failed:
         console.print("[bold red]Failed:[/bold red]")
         for f in failed:
@@ -3361,7 +3350,7 @@ def cmd_upload_all(args):
 
 
 def _reject_format_as_file(output_file):
-    """Catch a swapped flag: -f/--file given a format name (e.g. `-f json`) instead of a path."""
+    """-f takes a path, not a format name."""
     if output_file in ("text", "json", "sarif", "gitlab", "html"):
         console.print(
             f"[bold red]ERROR:[/bold red] -f/--file expects a file path but got "
@@ -3389,29 +3378,19 @@ def _write_or_print(output_text, output_path):
         print(output_text)
 
 
-def _gate_severity(f, get_severity):
-    """A vulnerable library shown Low still gates at its advisory severity."""
-    if isinstance(f, dict) and f.get("severity_reason") == sca_android_deps.NO_CALL_TAG \
-            and f.get("original_severity"):
-        return f["original_severity"]
-    return get_severity(f)
-
-
 def _exit_on_fail_on(findings, fail_on, get_severity=lambda f: f.get("severity", "info"),
                      coverage_gaps=None):
     telemetry.note(findings=findings, get_severity=get_severity)
     if not fail_on:
         return
-    # Same rule as the platform gate (tier_view.blocking_findings): 'any' is
-    # Low and above, and an Info finding never fails the gate.
+    # "any" starts at Low: Info never fails the build.
     threshold = max(_SEVERITY_LEVEL.get(fail_on, 0) if fail_on != "any" else _SEVERITY_LEVEL["low"],
                     _SEVERITY_LEVEL["low"])
-    # Severities arrive in mixed case across the scan paths, so normalise before
-    # ranking. One the map cannot rank fails the gate closed.
+    # An unknown severity fails the build.
     breaching = []
     unrankable = {}
     for f in findings:
-        raw = _gate_severity(f, get_severity)
+        raw = get_severity(f)
         s = "" if raw is None else str(raw).strip().lower()
         level = _SEVERITY_LEVEL.get(s)
         if level is None:
@@ -3432,7 +3411,7 @@ def _exit_on_fail_on(findings, fail_on, get_severity=lambda f: f.get("severity",
             "emitting a severity the CLI has never seen.[/dim]"
         )
         raise SystemExit(EXIT_FAIL_ON)
-    # Exit 2, not 1: the gate couldn't run, which is different from tripping.
+    # Exit 2: the check could not run.
     if coverage_gaps and not breaching:
         console.print(
             f"\n[bold red]Cannot pass this build: --fail-on {fail_on} found nothing at or "
@@ -3451,7 +3430,7 @@ def _exit_on_fail_on(findings, fail_on, get_severity=lambda f: f.get("severity",
         return
     counts = {}
     for f in breaching:
-        s = str(_gate_severity(f, get_severity)).strip().lower()
+        s = str(get_severity(f)).strip().lower()
         counts[s] = counts.get(s, 0) + 1
     detail = ", ".join(f"{counts[s]} {s}"
                        for s in ("critical", "high", "medium", "low", "info")
@@ -3462,7 +3441,6 @@ def _exit_on_fail_on(findings, fail_on, get_severity=lambda f: f.get("severity",
 
 
 def _sarif_result(rule_id, message_text, uri, severity):
-    """One SARIF result carrying level + security-severity, so consumers can rank it."""
     return {
         "ruleId": rule_id,
         "level": sarif_level(severity),
@@ -3473,7 +3451,6 @@ def _sarif_result(rule_id, message_text, uri, severity):
 
 
 def _distinct_rules_from_results(results):
-    """SARIF rule descriptors for every ruleId in `results`, with the highest severity seen."""
     rules = []
     seen = {}
     for r in results:
@@ -3517,8 +3494,7 @@ def _web_to_sarif(findings, coverage_notes=None, coverage_incomplete=False):
 
 
 def _allow_hosts_entry(url):
-    """The host:port entry of SSRF_GUARD_ALLOW_HOSTS that lets web-scan reach `url`; None for a
-    link-local address (cloud metadata lives there)."""
+    """None for a link-local address: cloud credentials are served there."""
     import ipaddress
     from urllib.parse import urlsplit
     try:
@@ -3539,8 +3515,6 @@ def _allow_hosts_entry(url):
 
 
 def _web_finding_label(f, repeated):
-    """Title shown in the text report: the missing header is named, and a title repeated for
-    the same URL carries what the check matched."""
     title = f.get("title", "?")
     header = WebEngineScanner.missing_header_name(f)
     if header:
@@ -3554,7 +3528,7 @@ def _web_finding_label(f, repeated):
 def cmd_web_scan(args):
     telemetry.note(surface="web")
     _reject_format_as_file(args.output_file)
-    # The web engine treats a non-positive rate as no rate limiting at all.
+    # 0 or less would mean no limit at all.
     rate_limit = max(1, min(args.rate_limit, WEB_MAX_RATE_LIMIT))
 
     active = getattr(args, "active", False)
@@ -3584,7 +3558,7 @@ def cmd_web_scan(args):
                 "by mistake.[/dim]")
             allow = None if "metadata" in str(e) else _allow_hosts_entry(args.url)
             if allow:
-                # One unwrapped line, so the command can be copied as it is.
+                # One line, so that it can be copied.
                 console.print(rich_escape(
                     f"To scan a local or private target you own, allow its host:port (comma-separated "
                     f"list): SSRF_GUARD_ALLOW_HOSTS={allow} narvy web-scan {args.url}"), soft_wrap=True)
@@ -3618,7 +3592,6 @@ def cmd_web_scan(args):
         console.print(f"[yellow]WARNING: {rich_escape(result['templates_note'])}[/yellow]")
 
     findings = result.get("findings", [])
-    # Honest secret wording + masking before any output (same list as result["findings"]).
     secret_output.present_web_findings(findings)
 
     if args.format == "json":
@@ -3671,7 +3644,6 @@ def cmd_web_scan(args):
                "findings means UNKNOWN, not clean."
         )
     if args.format != "text":
-        # On stderr: stdout may carry the JSON or SARIF document.
         for note in result.get("coverage_notes") or []:
             console.print(f"[yellow]WARNING: {rich_escape(note['message'])}[/yellow]")
     _exit_on_fail_on(findings, args.fail_on, coverage_gaps=coverage_gaps)
@@ -3697,7 +3669,6 @@ def _host_to_sarif(findings, coverage="unknown", audit_privilege="unknown"):
 
 
 def _split_host_port(host, port):
-    """Split `host:port` (or `[ipv6]:port`); an inline port wins."""
     h = (host or "").strip()
     if h.startswith("["):
         end = h.find("]")
@@ -3869,7 +3840,7 @@ def _cloud_to_sarif(findings):
 
 
 def _cloud_coverage(provider, report):
-    """{status, checks_skipped, errors}: a check that could not run is a gap, never a pass."""
+    """A check that could not run is not a pass."""
     if provider == "gcp":
         denied = list(report.get("denied_apis") or report.get("permission_warnings") or [])
         failed = list(report.get("failed_apis") or [])
@@ -3891,7 +3862,6 @@ def _cloud_passed_count(report):
 
 
 def _submit_cloud_ingest(body):
-    """POST the cloud results to /api/v1/ingest. Exits with EXIT_ERROR on any failure."""
     creds = auth.load_credentials()
     if not creds:
         console.print("[bold red]Not logged in.[/bold red] Run `narvy login` first, or drop --upload for a local-only scan.")
@@ -3914,8 +3884,8 @@ def _submit_cloud_ingest(body):
         raise SystemExit(EXIT_ERROR)
     console.print(f"[bold green]Results uploaded.[/bold green] scan_id={data.get('scan_id')}")
     if data.get("dropped"):
-        console.print(f"[bold yellow]{data['dropped']} finding(s) were DROPPED server-side "
-                      "(malformed) - they are NOT in the dashboard.[/bold yellow]")
+        console.print(f"[bold yellow]{data['dropped']} finding(s) could not be read by narvy.io "
+                      "and are NOT in the dashboard.[/bold yellow]")
     scan_url = _scan_dashboard_url(data)
     if scan_url:
         console.print(f"View this scan: [link={scan_url}]{scan_url}[/link]")
@@ -3935,7 +3905,6 @@ STORE_CHECK_EXIT_CODES_HELP = (
 
 
 def cmd_store_check(args, parser):
-    """Store readiness checks (narvy.store_check). Not a security scan, no telemetry."""
     raise SystemExit(store_check_cli.run(args, parser, input_error_code=EXIT_BAD_TARGET))
 
 
@@ -3961,7 +3930,7 @@ def cmd_cloud_scan(args):
     from .cloud import upload as cloud_upload
 
     if provider == "aws" and getattr(args, "profile", None):
-        # The AWS chain reads the profile itself (shared config, SSO, assume-role).
+        # AWS reads the profile itself.
         os.environ["AWS_PROFILE"] = args.profile
 
     if args.format == "text":
@@ -4085,7 +4054,7 @@ def cmd_telemetry(args):
         console.print("[yellow]Saved, but an environment variable keeps it off for now.[/yellow]")
     if action == "status" or (action == "on" and st["enabled"]):
         console.print(f"[dim]{telemetry.NOTICE if st['enabled'] else telemetry.OFF_HINT}[/dim]")
-        console.print(f"[dim]Details: {DOCS_URL.replace('SETUP.md', 'README.md')}#telemetry[/dim]")
+        console.print(f"[dim]Details: {DOCS_URL.replace('SETUP.md', 'README.md')}#your-code-stays-local[/dim]")
 
 
 def cmd_init_ci(args):
@@ -4098,12 +4067,11 @@ def cmd_init_ci(args):
         console.print(f"[bold red]Could not read the {platform} CI template: {e}[/bold red]")
         raise SystemExit(EXIT_ERROR)
 
-    # The template installs the CLI version that wrote it: a later release
-    # never changes a pipeline that worked.
+    # The template pins this version: a new release never changes a working pipeline.
     template_text = template_text.replace(_CI_VERSION_TOKEN, __version__)
     dest = Path(args.output_dir) / rel_dest
 
-    # stat() can raise on an unreadable parent; exit clean, not with a traceback.
+    # stat() can fail on an unreadable folder.
     try:
         _dest_exists = dest.exists()
     except OSError as e:
@@ -4169,9 +4137,7 @@ def cmd_init_ci(args):
 
 
 def _safe_console_streams():
-    """Redirected output on Windows uses the ANSI code page (cp1252): a finding
-    snippet with a character outside it would crash the whole run with
-    UnicodeEncodeError. Replace such characters instead of dying."""
+    """The Windows code page lacks characters: replace them instead of crashing."""
     for stream in (sys.stdout, sys.stderr):
         enc = (getattr(stream, "encoding", None) or "").lower().replace("-", "")
         if enc.startswith("utf"):
@@ -4184,7 +4150,7 @@ def _safe_console_streams():
 
 def cli(prog=None):
     _safe_console_streams()
-    # Mask provider-format tokens, PEM blocks, JWTs and URL passwords in any log record.
+    # Hides secrets in every log line.
     secret_output.sp.install_log_masking()
     parser =_ArgumentParser(prog=prog, allow_abbrev=False, description=(
         "Narvy CLI - Static Analysis for Android APKs/AABs, iOS IPAs, "
@@ -4199,7 +4165,6 @@ def cli(prog=None):
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
-    # Shared -v/--verbose: surface the raw underlying tool output for debugging.
     verbose_parent = _ArgumentParser(add_help=False)
     verbose_parent.add_argument(
         "-v", "--verbose", action="store_true",
@@ -4232,7 +4197,8 @@ def cli(prog=None):
         epilog=EXIT_CODES_HELP, formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     p_scan.add_argument("apk_path", help=(f"What to scan: an .apk/.aab, an .apkm/.xapk/.apks bundle, an .ipa (unencrypted), or a source directory (Android Gradle, Xcode/Swift, or web/backend: "
-        f"{web_source_analyzer.SUPPORTED_LANGUAGES_LABEL})."))
+        f"{web_source_analyzer.SUPPORTED_LANGUAGES_LABEL}). "
+        "Dart is not analysed: of a Flutter app, only the android/ and ios/ code, the dependencies and known secret formats are checked."))
     p_scan.add_argument("--max-mem", default="auto", help="Upper limit for the decompiler Java heap, e.g. '2g' or '4096m'. Default 'auto': sized from the app and the memory free right now. Android only.")
     p_scan.add_argument("--force", action="store_true",
                         help="Run the decompiler with exactly --max-mem, without automatic heap sizing or the out-of-memory retry.")
@@ -4242,8 +4208,11 @@ def cli(prog=None):
                         help="List every file the scan could not read, not just the count.")
     p_scan.add_argument("--file", "-f", default=None, help="Output file for --output sarif/json/gitlab/html (default: narvy-results.sarif, narvy-results.json, gl-sast-report.json or narvy-report.html). Ignored for console output.")
     p_scan.add_argument("--upload", action="store_true", help="Send the findings (never your code or binary) to your Narvy dashboard. Needs `narvy login`. Free accounts include 3 uploads.")
-    p_scan.add_argument("--upload-binary", action="store_true", help="Upload the binary itself (.apk/.aab/.ipa) for a server-side scan instead of the results. Implies --upload. Needs a paid plan.")
+    p_scan.add_argument("--upload-binary", action="store_true", help="Upload the binary itself (.apk/.aab/.ipa) to scan it on narvy.io instead of sending the results. Implies --upload. Needs a paid plan.")
     p_scan.add_argument("--app", metavar="NAME_OR_ID", help="With --upload: add the results to this existing app (name or app ID, see `narvy scans`) instead of matching it by git remote or folder name.")
+    p_scan.add_argument("--on-type-mismatch", choices=["new", "replace"], default=None,
+                        help="With --upload, when the app holds another type of project (web, iOS...): `new` files "
+                             "the scan in a new app beside it, `replace` files it in that app. Without it, nothing is uploaded.")
     p_scan.add_argument("--confirm-upload", action="store_true",
                         help="Don't prompt when the server flags the file as suspicious (warn only, never a hard refuse). For CI.")
     p_scan.add_argument("--no-group", action="store_true",
@@ -4359,7 +4328,7 @@ def cli(prog=None):
                               help="Don't prompt when the server flags a file as suspicious (warn only, never a hard refuse). For CI.")
     p_upload_all.set_defaults(func=cmd_upload_all)
 
-    # allow_abbrev=False so `--activ` can't silently turn into `--active`.
+    # --activ must not mean --active.
     p_web = sub.add_parser("web-scan", allow_abbrev=False, parents=[verbose_parent], epilog=EXIT_CODES_HELP, formatter_class=argparse.RawDescriptionHelpFormatter, help="Scan a URL. Passive by default; --active sends real probes.")
     p_web.add_argument("url", help="Target URL to scan")
     p_web.add_argument("--active", action="store_true",
@@ -4414,21 +4383,20 @@ def cli(prog=None):
     p_store.set_defaults(func=lambda a: cmd_store_check(a, p_store))
 
     args = parser.parse_args()
-    # SIGTERM/SIGHUP (CI job cancel, docker stop, dropped SSH) take the Ctrl-C path so
-    # child scanners (engine workers) are torn down instead of orphaned.
-    from .proc import install_termination_handlers
+    # Stop the tools we started when the job is cancelled.
+    from .proc import install_termination_handlers, stop_all
     install_termination_handlers()
     command = getattr(args, "command", None)
-    # --offline: no usage event either (nothing leaves the machine).
     track = command in telemetry.COMMANDS and not getattr(args, "offline", False)
     if track:
         telemetry.maybe_show_notice()
     started = time.monotonic()
     exit_code, failure = EXIT_OK, None
-    # Last-resort guard: turn any escaped exception into a clean one-line message, never a raw traceback.
+    # Never a raw traceback.
     try:
         args.func(args)
     except KeyboardInterrupt:
+        stop_all()  # waits: nothing is left running once narvy has exited
         console.print("[yellow]Aborted.[/yellow]")
         exit_code = 130
         raise SystemExit(130)

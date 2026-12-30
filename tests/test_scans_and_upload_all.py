@@ -20,8 +20,6 @@ def _capture_console(monkeypatch):
     buf = io.StringIO()
     cap = Console(file=buf, width=240, force_terminal=False,
                   no_color=True, highlight=False)
-    # console (stderr, status/progress) and out_console (stdout, results tables)
-    # are two objects since the stderr/stdout split; capture both into one buffer.
     monkeypatch.setattr(cli_main, "console", cap)
     monkeypatch.setattr(cli_main, "out_console", cap, raising=False)
     return buf
@@ -222,15 +220,12 @@ def test_cmd_upload_all_one_failure_does_not_abort_the_batch(tmp_path, monkeypat
         calls.append(args.apk_path)
         if os.path.basename(args.apk_path) == "bad.apk":
             raise SystemExit(1)
-        # good.apk: cmd_scan returns normally (no exception) on success.
 
     monkeypatch.setattr(cli_main, "cmd_scan", fake_cmd_scan)
 
     with pytest.raises(SystemExit) as exc:
         cli_main.cmd_upload_all(_upload_all_args(str(tmp_path)))
-    # both targets attempted, in spite of one failing
     assert len(calls) == 2
-    # overall exit code is EXIT_ERROR because at least one target failed
     assert exc.value.code == cli_main.EXIT_ERROR
     out = buf.getvalue()
     assert "1 succeeded" in out
@@ -277,8 +272,6 @@ if __name__ == "__main__":
 
 
 def test_scans_status_accepts_cancelled(monkeypatch):
-    """The server marks a scan its user cancelled 'cancelled': `narvy scans
-    --status cancelled` parses and passes the value through."""
     seen = {}
 
     def _fake(args):

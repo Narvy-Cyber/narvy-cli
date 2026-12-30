@@ -57,7 +57,8 @@
 
 - id: IOS-OBJC-NET-006
   name: "Hardcoded Cleartext HTTP URL"
-  pattern: '@"http://(?!localhost|127\.0\.0\.1)[^"]+"'
+  # XML format names, never fetched.
+  pattern: '@"http://(?!localhost|127\.0\.0\.1)(?!www\.w3\.org/(?:\d{4}|XML|ns|TR)/|schemas\.(?:openxmlformats\.org|microsoft\.com|xmlsoap\.org|android\.com)/|ns\.adobe\.com/|purl\.org/(?:dc|rss|atom|syndication)/|xmlns\.(?:com|jcp\.org)/|java\.sun\.com/xml/|jabber\.org/protocol/|etherx\.jabber\.org/|www\.(?:itunes\.com/dtds|apple\.com/DTDs)/|docs\.oasis-open\.org/)[^"]+"'
   severity: "MEDIUM"
   confidence: "LOW"
   details:

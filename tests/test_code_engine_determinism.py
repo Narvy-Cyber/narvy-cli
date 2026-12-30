@@ -1,5 +1,4 @@
-"""engine with more than one worker drops taint results at random; taint packs
-must run single-worker, and per-file timeouts must be reported."""
+"""Taint packs run single-worker, and per-file timeouts are reported."""
 import os
 
 from narvy import code_engine

@@ -115,18 +115,13 @@ def test_is_split_bundle():
     ("split_config.tvdpi.apk", "density", "tvdpi", None),
     ("config.en.apk", "language", "en", None),
     ("config.zh.apk", "language", "zh", None),
-    # feature-owned config split
     ("FeatureBeta.config.armeabi_v7a.apk", "abi", "armeabi_v7a", "FeatureBeta"),
     ("FeatureGamma.config.armeabi_v7a.apk", "abi", "armeabi_v7a", "FeatureGamma"),
-    # bundletool .apks split naming
     ("base-arm64_v8a.apk", "abi", "arm64_v8a", None),
     ("base-xxhdpi.apk", "density", "xxhdpi", None),
     ("base-en.apk", "language", "en", None),
-    # bundletool emits one master split per device variant: both are the app
-    # module, and "master_2" must never be filed as a language token
     ("base-master.apk", "base", None, None),
     ("base-master_2.apk", "base", None, None),
-    # dynamic feature modules: no name convention, resolved by peeking
     ("FeatureAlpha.apk", "unknown", None, None),
     ("FeatureStub.apk", "unknown", None, None),
 ])
@@ -146,8 +141,6 @@ def test_apkm_extracts_app_module_and_abi_split(tmp_path):
     with zipfile.ZipFile(eb.base_apk_path) as zf:
         assert "classes.dex" in zf.namelist()
 
-    # base.apk has no .so, so the ABI split must be pulled out too or native
-    # hardening reports nothing.
     assert eb.native_source == "abi-split"
     assert eb.native_abi == "arm64-v8a"          # _ARCH_PREFERENCE order, not zip order
     assert os.path.isfile(eb.native_apk_path)
@@ -208,8 +201,6 @@ def test_dex_bearing_feature_modules_are_extracted_for_decompilation(tmp_path):
         assert os.path.isfile(p)
         with zipfile.ZipFile(p) as zf:
             assert "classes.dex" in zf.namelist()
-    # the manifest-only stub carries no code and must NOT be added as a
-    # decompile input
     assert "FeatureStub.apk" not in eb.dex_bearing_splits
     assert eb.skipped_feature_splits == []
 
@@ -248,7 +239,6 @@ def _make_apks(path):
         path,
         [
             ("splits/base-master.apk", _apk_bytes(dex=3, arsc=True)),
-            # same code, packaged for a different device variant
             ("splits/base-master_2.apk", _apk_bytes(dex=3, arsc=True)),
             ("splits/base-arm64_v8a.apk", _apk_bytes(so=["lib/arm64-v8a/libnative-lib.so"])),
             ("splits/base-armeabi_v7a.apk", _apk_bytes(so=["lib/armeabi-v7a/libnative-lib.so"])),
@@ -290,7 +280,6 @@ def test_apks_summary_calls_the_extra_master_a_device_variant(tmp_path):
     text = " ".join(t for _s, t in split_bundle.summary_lines(eb))
     assert "device-variant" in text
     assert "same code, scanned once" in text
-    # it must NOT be mis-filed as a language split
     assert "75 language" not in text
 
 
@@ -299,7 +288,6 @@ def test_config_split_is_never_chosen_as_the_base(tmp_path):
     bundle_path = _bundle(
         str(tmp_path / "weird.apkm"),
         [
-            # deliberately first in zip order AND biggest
             ("config.arm64_v8a.apk", _apk_bytes(so=[f"lib/arm64-v8a/lib{i}.so" for i in range(40)])),
             ("theapp.apk", _apk_bytes(dex=1, arsc=True)),
         ],
@@ -336,8 +324,6 @@ def test_not_a_zip(tmp_path):
         split_bundle.extract_for_scan(str(p), str(tmp_path / "out"))
     assert "not a valid ZIP" in str(exc.value)
 
-
-# A bundle is attacker-supplied input.
 
 def test_path_traversal_member_is_refused(tmp_path):
     p = tmp_path / "evil.apkm"
@@ -423,7 +409,6 @@ def test_bundle_scan_delegates_to_the_same_local_scan(tmp_path, monkeypatch):
         captured["native_apk_path"] = native_apk_path
         captured["extra_dex_inputs"] = list(extra_dex_inputs or [])
         captured["max_mem"] = max_mem
-        # everything must still exist at call time (temp dir not yet cleaned)
         captured["all_exist"] = (
             os.path.isfile(apk_path)
             and os.path.isfile(native_apk_path)
@@ -490,7 +475,7 @@ def test_decompile_apk_passes_extra_inputs_to_decomp(monkeypatch, tmp_path):
         captured["cmd"] = cmd
         return _Done()
 
-    monkeypatch.setattr(decompiler.subprocess, "run", fake_run)
+    monkeypatch.setattr(decompiler, "run_tree", fake_run)
 
     ok, err = decompiler.decompile_apk(str(apk), str(tmp_path / "out"), "4g",
                                        extra_inputs=[str(feat)])
@@ -514,7 +499,7 @@ def test_decompile_apk_without_extra_inputs_is_byte_for_byte_unchanged(monkeypat
         stdout = ""
         stderr = ""
 
-    monkeypatch.setattr(decompiler.subprocess, "run",
+    monkeypatch.setattr(decompiler, "run_tree",
                         lambda cmd, **kw: (captured.__setitem__("cmd", cmd), _Done())[1])
 
     out_dir = str(tmp_path / "out")

@@ -1,4 +1,4 @@
-"""1.1.1: own reports never rescanned, upload host shown, Flask cookie rules, unreadable files."""
+"""Own reports never rescanned, upload host shown, Flask cookie rules, unreadable files."""
 import json
 import os
 import re
@@ -39,8 +39,6 @@ def _fresh_own_reports():
     yield
     own_reports.set_output_path(None)
 
-
-# ------------------------------------------------------------ own reports
 
 def test_narvy_sarif_and_json_are_recognized_by_content(tmp_path):
     sarif = _write(str(tmp_path), "renamed.txt", json.dumps(
@@ -91,7 +89,6 @@ def test_second_run_does_not_scan_the_first_report(tmp_path, fmt, name):
     first = _run_cli("scan", root, "--output", fmt, "--file", os.path.join(root, name))
     assert first.returncode == 0, first.stderr[-2000:]
     report_one = json.load(open(os.path.join(root, name)))
-    # Rule text quoted in a report looks like a secret; a copy elsewhere is found by content.
     report_one["note"] = "//registry.npmjs.org/:_authToken=" + "ab12" * 6
     _write(root, "old/" + name, json.dumps(report_one, indent=2))
     second = _run_cli("scan", root, "--output", fmt, "--file", os.path.join(root, name))
@@ -106,8 +103,6 @@ def test_second_run_does_not_scan_the_first_report(tmp_path, fmt, name):
     assert re.search(r"Ignored Narvy report file\(s\) from an earlier run: (\S+, )*old/" + re.escape(name),
                      _text(second)), _text(second)[-600:]
 
-
-# ------------------------------------------------------------ upload host
 
 def test_upload_line_names_the_server_when_token_comes_from_env(monkeypatch):
     monkeypatch.setattr(uploader, "API_BASE", "https://narvy.io")
@@ -125,12 +120,9 @@ def test_upload_failure_prints_the_host(tmp_path):
     r = _run_cli("scan", root, "--upload",
                  env_extra={"NARVY_TOKEN": "bogus", "NARVY_URL": "http://127.0.0.1:9"})
     assert r.returncode == cli_main.EXIT_ERROR
-    # The token check runs before the scan: the unreachable server is reported up front.
     assert "Upload to 127.0.0.1:9 failed" in _text(r)
-    assert "for server-side curation" not in _text(r)
+    assert "finding(s) to 127.0.0.1" not in _text(r)
 
-
-# ------------------------------------------------------------ flask cookie rules
 
 @pytest.mark.skipif(not code_engine.is_available(), reason="engine not installed")
 def test_flask_cookie_rules_fire_only_in_flask_code(tmp_path):
@@ -151,8 +143,6 @@ def test_flask_cookie_rules_fire_only_in_flask_code(tmp_path):
                     ("flask-set-cookie-missing-secure", "app.py", 5)}
 
 
-# ------------------------------------------------------------ unreadable files
-
 @pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root reads everything")
 def test_unreadable_files_are_counted_not_silently_skipped(tmp_path):
     root = str(tmp_path)
@@ -172,8 +162,6 @@ def test_unreadable_files_are_counted_not_silently_skipped(tmp_path):
         os.chmod(locked, 0o644)
         os.chmod(os.path.join(root, "node_modules/m/locked.js"), 0o644)
 
-
-# ------------------------------------------------------------ web-scan refusal
 
 def test_localhost_refusal_says_what_it_is():
     with pytest.raises(ssrf_guard.SSRFBlocked, match="loopback"):

@@ -1,4 +1,4 @@
-"""Normalize host-audit findings into the CLI's own flat finding schema."""
+"""Put host-audit findings in the CLI's finding format."""
 
 from __future__ import annotations
 
